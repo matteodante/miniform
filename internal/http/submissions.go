@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"mime"
@@ -18,9 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/gofiber/fiber/v2"
 	"github.com/karloscodes/cartridge"
-	"github.com/valyala/fasthttp"
 	"gorm.io/gorm"
 
 	"github.com/matteodante/miniform/internal/config"
@@ -43,20 +39,20 @@ func SubmissionList(ctx *cartridge.Context) error {
 	if err != nil {
 		var validation *forms.ValidationError
 		if errors.As(err, &validation) {
-			return ctx.Status(fiber.StatusBadRequest).SendString(validation.Message)
+			return ctx.Status(http.StatusBadRequest).SendString(validation.Message)
 		}
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	summary, err := forms.GetInboxSummary(db, time.Now())
 	if err != nil {
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 
 	previews := make([]submissionPreview, len(result.Items))
 	for i := range result.Items {
 		previews[i] = submissionPreview{Submission: result.Items[i], DataJSONPreview: previewJSON(result.Items[i].DataJSON)}
 	}
-	return renderPage(ctx, "Inbox", "admin/submissions/index/content", fiber.Map{
+	return renderPage(ctx, "Inbox", "admin/submissions/index/content", cartridge.Map{
 		"Submissions": previews, "Endpoints": summary.Forms,
 		"EndpointCount": summary.FormCount, "EntriesLast24h": summary.EntriesLast24,
 		"Page": result.Page, "NextPage": result.Page + 1, "PrevPage": result.Page - 1,
@@ -78,16 +74,16 @@ func SubmissionExportCSV(ctx *cartridge.Context) error {
 	if err != nil {
 		var validation *forms.ValidationError
 		if errors.As(err, &validation) {
-			return ctx.Status(fiber.StatusBadRequest).SendString(validation.Message)
+			return ctx.Status(http.StatusBadRequest).SendString(validation.Message)
 		}
 		ctx.Logger.Error("export submissions to CSV", slog.Any("error", err))
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 
 	filename := "miniform-submissions-" + time.Now().UTC().Format("20060102-150405") + ".csv"
-	ctx.Set(fiber.HeaderContentDisposition, mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
-	ctx.Set(fiber.HeaderContentType, "text/csv; charset=utf-8")
-	ctx.Set(fiber.HeaderCacheControl, "no-store")
+	ctx.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
+	ctx.Set("Content-Type", "text/csv; charset=utf-8")
+	ctx.Set("Cache-Control", "no-store")
 	ctx.Set("X-Miniform-Export-Count", strconv.Itoa(count))
 	return ctx.Send(output.Bytes())
 }
@@ -131,12 +127,12 @@ func AdminSubmissionShow(ctx *cartridge.Context) error {
 	}
 	submission, err := forms.GetSubmissionByID(db, id)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return fiber.ErrNotFound
+		return cartridge.NewError(http.StatusNotFound)
 	}
 	if err != nil {
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
-	return renderPage(ctx, "Inbox entry", "admin/submissions/show/content", fiber.Map{
+	return renderPage(ctx, "Inbox entry", "admin/submissions/show/content", cartridge.Map{
 		"Submission": submission, "JSON": prettyJSON(submission.DataJSON), "HasFiles": len(submission.Files) != 0,
 	})
 }
@@ -156,24 +152,24 @@ func AdminSubmissionFileDownload(ctx *cartridge.Context, cfg *config.Config) err
 	}
 	file, err := forms.GetSubmissionFile(db, submissionID, fileID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return fiber.ErrNotFound
+		return cartridge.NewError(http.StatusNotFound)
 	}
 	if err != nil {
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	source, err := forms.OpenSubmissionFile(cfg.DataDirectory, file)
 	if errors.Is(err, fs.ErrNotExist) {
-		return fiber.ErrNotFound
+		return cartridge.NewError(http.StatusNotFound)
 	}
 	if err != nil {
 		ctx.Logger.Error("open submission file", slog.Uint64("file_id", uint64(file.ID)), slog.Any("error", err))
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	info, err := source.Stat()
 	if err != nil {
 		_ = source.Close()
 		ctx.Logger.Error("stat submission file", slog.Uint64("file_id", uint64(file.ID)), slog.Any("error", err))
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 
 	contentType := file.ContentType
@@ -183,50 +179,15 @@ func AdminSubmissionFileDownload(ctx *cartridge.Context, cfg *config.Config) err
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}
-	ctx.Set(fiber.HeaderContentDisposition, mime.FormatMediaType("attachment", map[string]string{"filename": file.Filename}))
-	ctx.Set(fiber.HeaderContentType, contentType)
+	ctx.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": file.Filename}))
+	ctx.Set("Content-Type", contentType)
 	return sendDownload(ctx, source, info)
 }
 
-type downloadRange struct {
-	io.Reader
-	io.Closer
-}
-
 func sendDownload(ctx *cartridge.Context, source *os.File, info os.FileInfo) error {
-	size := int(info.Size())
-	if int64(size) != info.Size() {
-		_ = source.Close()
-		ctx.Logger.Error("submission file is too large to stream", slog.Int64("size", info.Size()))
-		return fiber.ErrInternalServerError
-	}
-
-	ctx.Set(fiber.HeaderAcceptRanges, "bytes")
-	ctx.Set(fiber.HeaderLastModified, info.ModTime().UTC().Format(http.TimeFormat))
-	if !ctx.Context().IfModifiedSince(info.ModTime()) {
-		_ = source.Close()
-		ctx.Context().NotModified()
-		return nil
-	}
-	if ctx.Get(fiber.HeaderRange) == "" {
-		return ctx.SendStream(source, size)
-	}
-
-	start, end, err := fasthttp.ParseByteRange([]byte(ctx.Get(fiber.HeaderRange)), size)
-	if err != nil {
-		_ = source.Close()
-		ctx.Set(fiber.HeaderContentRange, fmt.Sprintf("bytes */%d", size))
-		return ctx.SendStatus(fiber.StatusRequestedRangeNotSatisfiable)
-	}
-	if _, err := source.Seek(int64(start), io.SeekStart); err != nil {
-		_ = source.Close()
-		ctx.Logger.Error("seek submission file", slog.Any("error", err))
-		return fiber.ErrInternalServerError
-	}
-	length := end - start + 1
-	ctx.Status(fiber.StatusPartialContent)
-	ctx.Set(fiber.HeaderContentRange, fmt.Sprintf("bytes %d-%d/%d", start, end, size))
-	return ctx.SendStream(downloadRange{Reader: io.LimitReader(source, int64(length)), Closer: source}, length)
+	defer func() { _ = source.Close() }()
+	http.ServeContent(ctx.Response(), ctx.Request(), info.Name(), info.ModTime(), source)
+	return nil
 }
 
 func previewJSON(raw string) string {
@@ -249,7 +210,7 @@ func prettyJSON(raw string) string {
 func paramID(ctx *cartridge.Context, name string) (uint, error) {
 	id, err := strconv.ParseUint(ctx.Params(name), 10, 32)
 	if err != nil || id == 0 {
-		return 0, fiber.ErrNotFound
+		return 0, cartridge.NewError(http.StatusNotFound)
 	}
 	return uint(id), nil
 }

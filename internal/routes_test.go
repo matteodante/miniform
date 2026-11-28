@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/template/html/v2"
 	"github.com/karloscodes/cartridge"
 	cartridgeconfig "github.com/karloscodes/cartridge/config"
@@ -65,10 +64,13 @@ func testServer(t *testing.T, environment string, globalRateLimit ...int) *cartr
 		Models:       database.Models(),
 		ServerConfig: testServerConfig(t),
 		RouteMountFunc: func(server *cartridge.Server) {
-			server.SetSession(cartridge.NewSessionManager(cartridge.SessionConfig{
-				CookieName: "miniform_session", Secret: "test-secret",
+			session, err := cartridge.NewSessionManager(cartridge.SessionConfig{
+				CookieName: "miniform_session", Secret: strings.Repeat("s", 32),
 				TTL: time.Hour, LoginPath: "/admin/login",
-			}))
+				Insecure: environment != cartridgeconfig.Production,
+			})
+			require.NoError(t, err)
+			server.SetSession(session)
 			internal.MountRoutes(server, appConfig)
 		},
 	})
@@ -110,7 +112,7 @@ func postForm(t *testing.T, server *cartridgetestsupport.TestServer, path, body 
 	for name, value := range headers {
 		request.Header.Set(name, value)
 	}
-	response, err := server.App.Test(request, -1)
+	response, err := server.Server.Test(request, -1)
 	require.NoError(t, err)
 	defer func() { _ = response.Body.Close() }()
 	content, err := io.ReadAll(response.Body)
@@ -162,15 +164,15 @@ func TestRoutes(t *testing.T) {
 		t.Cleanup(func() { require.NoError(t, app.Close()) })
 
 		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/assets/mark.svg", nil)
-		response, err := app.Server.App().Test(request, -1)
+		response, err := app.Server.Test(request, -1)
 		require.NoError(t, err)
 		assert.Equal(t, http.StatusOK, response.StatusCode)
-		assert.Equal(t, "same-origin", response.Header.Get(fiber.HeaderCrossOriginResourcePolicy))
-		assert.Equal(t, "public, max-age=31536000", response.Header.Get(fiber.HeaderCacheControl))
+		assert.Equal(t, "same-origin", response.Header.Get("Cross-Origin-Resource-Policy"))
+		assert.Equal(t, "public, max-age=31536000", response.Header.Get("Cache-Control"))
 		require.NoError(t, response.Body.Close())
 
 		request = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/assets/miniform.js", nil)
-		response, err = app.Server.App().Test(request, -1)
+		response, err = app.Server.Test(request, -1)
 		require.NoError(t, err)
 		assert.Equal(t, http.StatusNotFound, response.StatusCode)
 		require.NoError(t, response.Body.Close())
@@ -211,7 +213,7 @@ func TestRoutes(t *testing.T) {
 				strings.NewReader("email=admin@miniform.local&password=wrong"))
 			request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			request.Header.Set("X-Real-IP", fmt.Sprintf("192.0.2.%d", attempt))
-			response, err := server.App.Test(request, -1)
+			response, err := server.Server.Test(request, -1)
 			require.NoError(t, err)
 			body, readErr := io.ReadAll(response.Body)
 			require.NoError(t, readErr)
@@ -235,10 +237,12 @@ func TestRoutes(t *testing.T) {
 		serverConfig.DBManager = unavailableDatabase{}
 		server, err := cartridge.NewServer(serverConfig)
 		require.NoError(t, err)
-		server.SetSession(cartridge.NewSessionManager(cartridge.SessionConfig{Secret: "test-secret"}))
+		session, err := cartridge.NewSessionManager(cartridge.SessionConfig{Secret: strings.Repeat("s", 32)})
+		require.NoError(t, err)
+		server.SetSession(session)
 		internal.MountRoutes(server, appConfig)
 
-		response, err := server.App().Test(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/_health", nil), -1)
+		response, err := server.Test(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/_health", nil), -1)
 		require.NoError(t, err)
 		defer response.Body.Close()
 		assert.Equal(t, http.StatusServiceUnavailable, response.StatusCode)
@@ -278,7 +282,7 @@ func TestRoutes(t *testing.T) {
 			"/forms/upload/submit?token="+form.Token, &body)
 		request.Header.Set("Content-Type", writer.FormDataContentType())
 		request.Header.Set("Origin", "https://example.com")
-		response, err := server.App.Test(request, -1)
+		response, err := server.Server.Test(request, -1)
 		require.NoError(t, err)
 		defer response.Body.Close()
 
@@ -306,7 +310,7 @@ func TestRoutes(t *testing.T) {
 			"/forms/no-upload/submit?token="+form.Token, &body)
 		request.Header.Set("Content-Type", writer.FormDataContentType())
 		request.Header.Set("Origin", "https://example.com")
-		response, err := server.App.Test(request, -1)
+		response, err := server.Server.Test(request, -1)
 		require.NoError(t, err)
 		defer response.Body.Close()
 		responseBody, err := io.ReadAll(response.Body)
@@ -327,7 +331,7 @@ func TestRoutes(t *testing.T) {
 			"/forms/bounded/submit?token="+form.Token, strings.NewReader(values.Encode()))
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		request.Header.Set("Origin", "https://example.com")
-		response, err := server.App.Test(request, -1)
+		response, err := server.Server.Test(request, -1)
 		require.NoError(t, err)
 		defer response.Body.Close()
 
@@ -351,7 +355,7 @@ func TestRoutes(t *testing.T) {
 			strings.NewReader("email=admin@miniform.local&password=miniform"))
 		login.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		login.Header.Set("Sec-Fetch-Site", "same-origin")
-		loginResponse, err := server.App.Test(login, -1)
+		loginResponse, err := server.Server.Test(login, -1)
 		require.NoError(t, err)
 		require.NoError(t, loginResponse.Body.Close())
 		require.NotEmpty(t, loginResponse.Cookies())
@@ -360,14 +364,14 @@ func TestRoutes(t *testing.T) {
 		logout := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/admin/logout", nil)
 		logout.Header.Set("Sec-Fetch-Site", "same-origin")
 		logout.AddCookie(copiedCookie)
-		logoutResponse, err := server.App.Test(logout, -1)
+		logoutResponse, err := server.Server.Test(logout, -1)
 		require.NoError(t, err)
 		require.NoError(t, logoutResponse.Body.Close())
 		assert.Equal(t, http.StatusFound, logoutResponse.StatusCode)
 
 		reuse := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/admin/submissions", nil)
 		reuse.AddCookie(copiedCookie)
-		reuseResponse, err := server.App.Test(reuse, -1)
+		reuseResponse, err := server.Server.Test(reuse, -1)
 		require.NoError(t, err)
 		defer reuseResponse.Body.Close()
 		assert.Equal(t, http.StatusFound, reuseResponse.StatusCode)
@@ -381,7 +385,7 @@ func TestRoutes(t *testing.T) {
 		server := testServer(t, cartridgeconfig.Test)
 
 		anonymous := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/admin/submissions/export.csv", nil)
-		anonymousResponse, err := server.App.Test(anonymous, -1)
+		anonymousResponse, err := server.Server.Test(anonymous, -1)
 		require.NoError(t, err)
 		require.NoError(t, anonymousResponse.Body.Close())
 		assert.Equal(t, http.StatusFound, anonymousResponse.StatusCode)
@@ -407,7 +411,7 @@ func TestRoutes(t *testing.T) {
 			strings.NewReader("email=admin@miniform.local&password=miniform"))
 		login.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		login.Header.Set("Sec-Fetch-Site", "same-origin")
-		loginResponse, err := server.App.Test(login, -1)
+		loginResponse, err := server.Server.Test(login, -1)
 		require.NoError(t, err)
 		require.NoError(t, loginResponse.Body.Close())
 		require.NotEmpty(t, loginResponse.Cookies())
@@ -415,7 +419,7 @@ func TestRoutes(t *testing.T) {
 		path := fmt.Sprintf("/admin/submissions/export.csv?form_id=%d&q=Alice%%2C+Smith", form.ID)
 		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
 		request.AddCookie(loginResponse.Cookies()[0])
-		response, err := server.App.Test(request, -1)
+		response, err := server.Server.Test(request, -1)
 		require.NoError(t, err)
 		records, err := csv.NewReader(response.Body).ReadAll()
 		require.NoError(t, err)
@@ -437,7 +441,7 @@ func TestRoutes(t *testing.T) {
 		for _, method := range []string{http.MethodGet, http.MethodHead} {
 			t.Run(method, func(t *testing.T) {
 				request := httptest.NewRequestWithContext(t.Context(), method, "/favicon.ico", nil)
-				response, err := server.App.Test(request, -1)
+				response, err := server.Server.Test(request, -1)
 				require.NoError(t, err)
 				defer response.Body.Close()
 
@@ -468,7 +472,7 @@ func TestRoutes(t *testing.T) {
 			strings.NewReader("email=admin@miniform.local&password=miniform"))
 		login.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		login.Header.Set("Sec-Fetch-Site", "same-origin")
-		loginResponse, err := server.App.Test(login, -1)
+		loginResponse, err := server.Server.Test(login, -1)
 		require.NoError(t, err)
 		require.NoError(t, loginResponse.Body.Close())
 		require.NotEmpty(t, loginResponse.Cookies())
@@ -482,7 +486,7 @@ func TestRoutes(t *testing.T) {
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		request.Header.Set("Sec-Fetch-Site", "same-origin")
 		request.AddCookie(loginResponse.Cookies()[0])
-		response, err := server.App.Test(request, -1)
+		response, err := server.Server.Test(request, -1)
 		require.NoError(t, err)
 		require.NoError(t, response.Body.Close())
 		assert.Equal(t, http.StatusFound, response.StatusCode)
@@ -496,7 +500,7 @@ func TestRoutes(t *testing.T) {
 
 		edit := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/admin/forms/%d/edit", created.ID), nil)
 		edit.AddCookie(loginResponse.Cookies()[0])
-		editResponse, err := server.App.Test(edit, -1)
+		editResponse, err := server.Server.Test(edit, -1)
 		require.NoError(t, err)
 		body, err := io.ReadAll(editResponse.Body)
 		require.NoError(t, err)
@@ -525,7 +529,7 @@ func TestRoutes(t *testing.T) {
 			strings.NewReader("email=admin@miniform.local&password=miniform"))
 		login.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		login.Header.Set("Sec-Fetch-Site", "same-origin")
-		loginResponse, err := server.App.Test(login, -1)
+		loginResponse, err := server.Server.Test(login, -1)
 		require.NoError(t, err)
 		require.NoError(t, loginResponse.Body.Close())
 		require.NotEmpty(t, loginResponse.Cookies())
@@ -544,7 +548,7 @@ func TestRoutes(t *testing.T) {
 		create.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		create.Header.Set("Sec-Fetch-Site", "same-origin")
 		create.AddCookie(cookie)
-		response, err := server.App.Test(create, -1)
+		response, err := server.Server.Test(create, -1)
 		require.NoError(t, err)
 		require.NoError(t, response.Body.Close())
 		assert.Equal(t, http.StatusFound, response.StatusCode)
@@ -570,7 +574,7 @@ func TestRoutes(t *testing.T) {
 		edit := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
 			fmt.Sprintf("/admin/forms/%d/emails/%d/edit", form.ID, created.ID), nil)
 		edit.AddCookie(cookie)
-		editResponse, err := server.App.Test(edit, -1)
+		editResponse, err := server.Server.Test(edit, -1)
 		require.NoError(t, err)
 		body, err := io.ReadAll(editResponse.Body)
 		require.NoError(t, err)
@@ -594,7 +598,7 @@ func TestRoutes(t *testing.T) {
 		preview.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		preview.Header.Set("Sec-Fetch-Site", "same-origin")
 		preview.AddCookie(cookie)
-		previewResponse, err := server.App.Test(preview, -1)
+		previewResponse, err := server.Server.Test(preview, -1)
 		require.NoError(t, err)
 		var previewBody struct {
 			OK      bool     `json:"ok"`
@@ -624,7 +628,7 @@ func TestRoutes(t *testing.T) {
 			fmt.Sprintf("/admin/forms/%d/emails/%d/delete", form.ID, created.ID), nil)
 		remove.Header.Set("Sec-Fetch-Site", "same-origin")
 		remove.AddCookie(cookie)
-		removeResponse, err := server.App.Test(remove, -1)
+		removeResponse, err := server.Server.Test(remove, -1)
 		require.NoError(t, err)
 		require.NoError(t, removeResponse.Body.Close())
 		assert.Equal(t, http.StatusFound, removeResponse.StatusCode)
@@ -643,7 +647,7 @@ func TestRoutes(t *testing.T) {
 			strings.NewReader("email=admin@miniform.local&password=temporary-password"))
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		request.Header.Set("Sec-Fetch-Site", "same-origin")
-		response, err := server.App.Test(request, -1)
+		response, err := server.Server.Test(request, -1)
 		require.NoError(t, err)
 		defer func() { _ = response.Body.Close() }()
 
@@ -653,7 +657,7 @@ func TestRoutes(t *testing.T) {
 
 		protected := httptest.NewRequestWithContext(t.Context(), "GET", "/admin/submissions", nil)
 		protected.AddCookie(response.Cookies()[0])
-		protectedResponse, err := server.App.Test(protected, -1)
+		protectedResponse, err := server.Server.Test(protected, -1)
 		require.NoError(t, err)
 		defer func() { _ = protectedResponse.Body.Close() }()
 		assert.Equal(t, 302, protectedResponse.StatusCode)
@@ -661,7 +665,7 @@ func TestRoutes(t *testing.T) {
 
 		settings := httptest.NewRequestWithContext(t.Context(), "GET", "/admin/settings", nil)
 		settings.AddCookie(response.Cookies()[0])
-		settingsResponse, err := server.App.Test(settings, -1)
+		settingsResponse, err := server.Server.Test(settings, -1)
 		require.NoError(t, err)
 		defer func() { _ = settingsResponse.Body.Close() }()
 		settingsBody, err := io.ReadAll(settingsResponse.Body)
@@ -676,7 +680,7 @@ func TestRoutes(t *testing.T) {
 		unchanged.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		unchanged.Header.Set("Sec-Fetch-Site", "same-origin")
 		unchanged.AddCookie(response.Cookies()[0])
-		unchangedResponse, err := server.App.Test(unchanged, -1)
+		unchangedResponse, err := server.Server.Test(unchanged, -1)
 		require.NoError(t, err)
 		defer func() { _ = unchangedResponse.Body.Close() }()
 		unchangedBody, err := io.ReadAll(unchangedResponse.Body)
@@ -689,7 +693,7 @@ func TestRoutes(t *testing.T) {
 		changed.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		changed.Header.Set("Sec-Fetch-Site", "same-origin")
 		changed.AddCookie(response.Cookies()[0])
-		changedResponse, err := server.App.Test(changed, -1)
+		changedResponse, err := server.Server.Test(changed, -1)
 		require.NoError(t, err)
 		defer func() { _ = changedResponse.Body.Close() }()
 		assert.Equal(t, http.StatusFound, changedResponse.StatusCode)
@@ -697,7 +701,7 @@ func TestRoutes(t *testing.T) {
 
 		inbox := httptest.NewRequestWithContext(t.Context(), "GET", "/admin/submissions", nil)
 		inbox.AddCookie(response.Cookies()[0])
-		inboxResponse, err := server.App.Test(inbox, -1)
+		inboxResponse, err := server.Server.Test(inbox, -1)
 		require.NoError(t, err)
 		defer func() { _ = inboxResponse.Body.Close() }()
 		assert.Equal(t, http.StatusFound, inboxResponse.StatusCode)
@@ -707,7 +711,7 @@ func TestRoutes(t *testing.T) {
 			strings.NewReader("email=admin@miniform.local&password=replacement-password"))
 		relogin.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		relogin.Header.Set("Sec-Fetch-Site", "same-origin")
-		reloginResponse, err := server.App.Test(relogin, -1)
+		reloginResponse, err := server.Server.Test(relogin, -1)
 		require.NoError(t, err)
 		defer func() { _ = reloginResponse.Body.Close() }()
 		assert.Equal(t, http.StatusFound, reloginResponse.StatusCode)
@@ -715,7 +719,7 @@ func TestRoutes(t *testing.T) {
 
 		inbox = httptest.NewRequestWithContext(t.Context(), "GET", "/admin/submissions", nil)
 		inbox.AddCookie(reloginResponse.Cookies()[0])
-		inboxResponse, err = server.App.Test(inbox, -1)
+		inboxResponse, err = server.Server.Test(inbox, -1)
 		require.NoError(t, err)
 		defer func() { _ = inboxResponse.Body.Close() }()
 		assert.Equal(t, http.StatusOK, inboxResponse.StatusCode)
@@ -724,7 +728,7 @@ func TestRoutes(t *testing.T) {
 	t.Run("redirects expired htmx sessions with a response header", func(t *testing.T) {
 		request := httptest.NewRequestWithContext(t.Context(), "GET", "/admin/submissions", nil)
 		request.Header.Set("HX-Request", "true")
-		response, err := testServer(t, cartridgeconfig.Test).App.Test(request, -1)
+		response, err := testServer(t, cartridgeconfig.Test).Server.Test(request, -1)
 		require.NoError(t, err)
 		defer func() { _ = response.Body.Close() }()
 
@@ -750,7 +754,7 @@ func TestRoutes(t *testing.T) {
 			strings.NewReader("email=admin@miniform.local&password=miniform"))
 		login.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		login.Header.Set("Sec-Fetch-Site", "same-origin")
-		loginResponse, err := server.App.Test(login, -1)
+		loginResponse, err := server.Server.Test(login, -1)
 		require.NoError(t, err)
 		defer func() { _ = loginResponse.Body.Close() }()
 		require.NotEmpty(t, loginResponse.Cookies())
@@ -761,7 +765,7 @@ func TestRoutes(t *testing.T) {
 		} {
 			request := httptest.NewRequestWithContext(t.Context(), "GET", page, nil)
 			request.AddCookie(loginResponse.Cookies()[0])
-			response, err := server.App.Test(request, -1)
+			response, err := server.Server.Test(request, -1)
 			require.NoError(t, err)
 			body, err := io.ReadAll(response.Body)
 			require.NoError(t, err)
@@ -778,7 +782,7 @@ func TestRoutes(t *testing.T) {
 		updateMailer.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		updateMailer.Header.Set("Sec-Fetch-Site", "same-origin")
 		updateMailer.AddCookie(loginResponse.Cookies()[0])
-		updateMailerResponse, err := server.App.Test(updateMailer, -1)
+		updateMailerResponse, err := server.Server.Test(updateMailer, -1)
 		require.NoError(t, err)
 		require.NoError(t, updateMailerResponse.Body.Close())
 		assert.Equal(t, 302, updateMailerResponse.StatusCode)
@@ -797,7 +801,7 @@ func TestRoutes(t *testing.T) {
 		updateOpaqueMailer.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		updateOpaqueMailer.Header.Set("Sec-Fetch-Site", "same-origin")
 		updateOpaqueMailer.AddCookie(loginResponse.Cookies()[0])
-		updateOpaqueMailerResponse, err := server.App.Test(updateOpaqueMailer, -1)
+		updateOpaqueMailerResponse, err := server.Server.Test(updateOpaqueMailer, -1)
 		require.NoError(t, err)
 		require.NoError(t, updateOpaqueMailerResponse.Body.Close())
 		assert.Equal(t, http.StatusFound, updateOpaqueMailerResponse.StatusCode)
@@ -811,7 +815,7 @@ func TestRoutes(t *testing.T) {
 		updateForm.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		updateForm.Header.Set("Sec-Fetch-Site", "same-origin")
 		updateForm.AddCookie(loginResponse.Cookies()[0])
-		updateFormResponse, err := server.App.Test(updateForm, -1)
+		updateFormResponse, err := server.Server.Test(updateForm, -1)
 		require.NoError(t, err)
 		require.NoError(t, updateFormResponse.Body.Close())
 		assert.Equal(t, 302, updateFormResponse.StatusCode)
@@ -830,7 +834,7 @@ func TestRoutes(t *testing.T) {
 		updateOpaqueForm.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		updateOpaqueForm.Header.Set("Sec-Fetch-Site", "same-origin")
 		updateOpaqueForm.AddCookie(loginResponse.Cookies()[0])
-		updateOpaqueFormResponse, err := server.App.Test(updateOpaqueForm, -1)
+		updateOpaqueFormResponse, err := server.Server.Test(updateOpaqueForm, -1)
 		require.NoError(t, err)
 		require.NoError(t, updateOpaqueFormResponse.Body.Close())
 		assert.Equal(t, http.StatusFound, updateOpaqueFormResponse.StatusCode)
@@ -844,7 +848,7 @@ func TestRoutes(t *testing.T) {
 		invalidMailer.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		invalidMailer.Header.Set("Sec-Fetch-Site", "same-origin")
 		invalidMailer.AddCookie(loginResponse.Cookies()[0])
-		invalidMailerResponse, err := server.App.Test(invalidMailer, -1)
+		invalidMailerResponse, err := server.Server.Test(invalidMailer, -1)
 		require.NoError(t, err)
 		invalidMailerBody, err := io.ReadAll(invalidMailerResponse.Body)
 		require.NoError(t, err)
@@ -862,7 +866,7 @@ func TestRoutes(t *testing.T) {
 		invalidForm.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		invalidForm.Header.Set("Sec-Fetch-Site", "same-origin")
 		invalidForm.AddCookie(loginResponse.Cookies()[0])
-		invalidFormResponse, err := server.App.Test(invalidForm, -1)
+		invalidFormResponse, err := server.Server.Test(invalidForm, -1)
 		require.NoError(t, err)
 		invalidFormBody, err := io.ReadAll(invalidFormResponse.Body)
 		require.NoError(t, err)
@@ -884,7 +888,7 @@ func TestRoutes(t *testing.T) {
 		clearMailer.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		clearMailer.Header.Set("Sec-Fetch-Site", "same-origin")
 		clearMailer.AddCookie(loginResponse.Cookies()[0])
-		clearMailerResponse, err := server.App.Test(clearMailer, -1)
+		clearMailerResponse, err := server.Server.Test(clearMailer, -1)
 		require.NoError(t, err)
 		require.NoError(t, clearMailerResponse.Body.Close())
 		clearedMailer, err := integrations.GetMailerProfileByID(server.DB.GetConnection(), mailer.ID)
@@ -896,7 +900,7 @@ func TestRoutes(t *testing.T) {
 		clearForm.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		clearForm.Header.Set("Sec-Fetch-Site", "same-origin")
 		clearForm.AddCookie(loginResponse.Cookies()[0])
-		clearFormResponse, err := server.App.Test(clearForm, -1)
+		clearFormResponse, err := server.Server.Test(clearForm, -1)
 		require.NoError(t, err)
 		require.NoError(t, clearFormResponse.Body.Close())
 		clearedForm, err := forms.GetByID(server.DB.GetConnection(), form.ID)
@@ -929,7 +933,7 @@ func TestRoutes(t *testing.T) {
 			strings.NewReader("email=admin@miniform.local&password=miniform"))
 		login.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		login.Header.Set("Sec-Fetch-Site", "same-origin")
-		loginResponse, err := server.App.Test(login, -1)
+		loginResponse, err := server.Server.Test(login, -1)
 		require.NoError(t, err)
 		require.NoError(t, loginResponse.Body.Close())
 		require.NotEmpty(t, loginResponse.Cookies())
@@ -944,7 +948,7 @@ func TestRoutes(t *testing.T) {
 				request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, test.path, nil)
 				request.Header.Set("Sec-Fetch-Site", "same-origin")
 				request.AddCookie(loginResponse.Cookies()[0])
-				response, err := server.App.Test(request, -1)
+				response, err := server.Server.Test(request, -1)
 				require.NoError(t, err)
 				body, err := io.ReadAll(response.Body)
 				require.NoError(t, err)

@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
 	"github.com/karloscodes/cartridge"
 	cartridgeconfig "github.com/karloscodes/cartridge/config"
 	"github.com/stretchr/testify/assert"
@@ -24,10 +23,8 @@ import (
 
 type loginTestViews struct{}
 
-func (loginTestViews) Load() error { return nil }
-
 func (loginTestViews) Render(writer io.Writer, _ string, data any, _ ...string) error {
-	_, err := fmt.Fprint(writer, data.(fiber.Map)["Error"])
+	_, err := fmt.Fprint(writer, data.(cartridge.Map)["Error"])
 	return err
 }
 
@@ -62,19 +59,22 @@ func TestAdminLoginSubmit(t *testing.T) {
 			}
 
 			cfg := &config.Config{Config: &cartridgeconfig.Config{AppName: "miniform", Environment: cartridgeconfig.Test}}
-			session := cartridge.NewSessionManager(cartridge.SessionConfig{
-				CookieName: cfg.SessionCookieName(), Secret: "test-secret", TTL: time.Hour,
+			session, err := cartridge.NewSessionManager(cartridge.SessionConfig{
+				CookieName: cfg.SessionCookieName(), Secret: strings.Repeat("s", 32), Insecure: true, TTL: time.Hour,
 			})
-			app := fiber.New(fiber.Config{Views: loginTestViews{}})
-			app.Post("/admin/login", func(ctx *fiber.Ctx) error {
-				return AdminLoginSubmit(&cartridge.Context{
-					Ctx: ctx, Logger: logger, DBManager: requestDBManager{db: db}, Session: session,
-				}, cfg)
+			require.NoError(t, err)
+			app, err := cartridge.NewServer(&cartridge.ServerConfig{
+				Config: cfg, DBManager: requestDBManager{db: db}, Logger: logger, ViewsEngine: loginTestViews{},
+			})
+			require.NoError(t, err)
+			app.SetSession(session)
+			app.Post("/admin/login", func(ctx *cartridge.Context) error {
+				return AdminLoginSubmit(ctx, cfg)
 			})
 
 			request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/admin/login",
 				strings.NewReader("email=admin%40miniform.local&password=old-password"))
-			request.Header.Set(fiber.HeaderContentType, fiber.MIMEApplicationForm)
+			request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			response, err := app.Test(request, -1)
 			require.NoError(t, err)
 			defer func() { _ = response.Body.Close() }()
@@ -91,11 +91,11 @@ func TestAdminLoginSubmit(t *testing.T) {
 				body, err := io.ReadAll(response.Body)
 				require.NoError(t, err)
 				assert.Contains(t, string(body), "Invalid credentials")
-				assert.Empty(t, response.Header.Get(fiber.HeaderLocation))
+				assert.Empty(t, response.Header.Get("Location"))
 				assert.Empty(t, cookies[0].Value)
 				assert.True(t, cookies[0].Expires.Before(time.Now()))
 			} else {
-				assert.Equal(t, "/admin/submissions", response.Header.Get(fiber.HeaderLocation))
+				assert.Equal(t, "/admin/submissions", response.Header.Get("Location"))
 				assert.NotEmpty(t, cookies[0].Value)
 			}
 		})

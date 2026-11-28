@@ -7,7 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/karloscodes/cartridge"
+	cartridgetestsupport "github.com/karloscodes/cartridge/testsupport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -33,12 +34,16 @@ func TestRequireUncompressedBody(t *testing.T) {
 		{"oversized unknown encoding", []string{strings.Repeat("a", 1000)}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			app := fiber.New()
+			app := cartridgetestsupport.NewTestServer(t, cartridgetestsupport.TestServerOptions{
+				ServerConfig: &cartridge.ServerConfig{ErrorHandler: func(ctx *cartridge.Context, err error) error {
+					return ctx.Status(http.StatusUnsupportedMediaType).SendString(err.Error())
+				}},
+			}).Server
 			app.Use(RequireUncompressedBody)
 			called := false
-			app.Post("/", func(ctx *fiber.Ctx) error {
+			app.Post("/", func(ctx *cartridge.Context) error {
 				called = true
-				assert.Empty(t, ctx.Get(fiber.HeaderContentEncoding))
+				assert.Empty(t, ctx.Get("Content-Encoding"))
 				return ctx.SendStatus(http.StatusNoContent)
 			})
 			request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader("body"))

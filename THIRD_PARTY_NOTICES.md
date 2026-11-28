@@ -8,10 +8,9 @@ The release SBOM is the authoritative machine-readable inventory for each artifa
 
 | License | Dependencies |
 | --- | --- |
-| MIT | Fiber, GORM, Viper, Testify, Cartridge, Matcha, `godotenv`, `go-sqlite3`, `fasthttp`, `go-brrr`, `mapstructure`, `cast`, `gotenv`, `lumberjack`, and other transitive modules |
-| BSD-3-Clause | Go `x/crypto`, `x/net`, `x/sync`, `x/sys`, `x/text`; `fsnotify`, `google/uuid`, `pflag`, `github.com/klauspost/compress`, and selected transitive components |
-| Apache-2.0 | `github.com/spf13/afero` |
-| ISC | `github.com/davecgh/go-spew` |
+| MIT | GORM, Testify, Cartridge, Matcha, `godotenv`, `go-sqlite3`, the GoFiber template engine, `lumberjack`, and other transitive modules |
+| BSD-3-Clause | Go `x/crypto`, `x/net`, `x/sync`, `x/text`, and Testify's diff library |
+| ISC | Testify's value formatter |
 
 Exact module versions, source license URLs, and bundled license texts can be regenerated with:
 

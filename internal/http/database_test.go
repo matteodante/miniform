@@ -1,18 +1,16 @@
 package http
 
 import (
-	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
-	"github.com/gofiber/fiber/v2"
 	"github.com/karloscodes/cartridge"
+	cartridgetestsupport "github.com/karloscodes/cartridge/testsupport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/valyala/fasthttp"
 	"gorm.io/gorm"
-
-	"github.com/matteodante/miniform/internal/pkg/testsupport"
 )
 
 type requestDBManager struct {
@@ -26,19 +24,18 @@ func (manager requestDBManager) Connect() (*gorm.DB, error) {
 }
 
 func TestRequestDB(t *testing.T) {
-	t.Run("attaches the Fiber user context", func(t *testing.T) {
-		app := fiber.New()
-		fiberCtx := app.AcquireCtx(&fasthttp.RequestCtx{})
-		t.Cleanup(func() { app.ReleaseCtx(fiberCtx) })
-
-		requestCtx, cancel := context.WithCancel(context.Background())
-		t.Cleanup(cancel)
-		fiberCtx.SetUserContext(requestCtx)
-		ctx := &cartridge.Context{Ctx: fiberCtx, DBManager: requestDBManager{db: testsupport.SetupTestDB(t)}}
-
-		db, err := requestDB(ctx)
+	t.Run("attaches the request context", func(t *testing.T) {
+		app := cartridgetestsupport.NewTestServer(t).Server
+		app.Get("/", func(ctx *cartridge.Context) error {
+			db, err := requestDB(ctx)
+			require.NoError(t, err)
+			assert.Same(t, t.Context(), db.Statement.Context)
+			return ctx.SendStatus(http.StatusNoContent)
+		})
+		response, err := app.Test(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
 		require.NoError(t, err)
-		assert.Same(t, requestCtx, db.Statement.Context)
+		require.NoError(t, response.Body.Close())
+		assert.Equal(t, http.StatusNoContent, response.StatusCode)
 	})
 
 	t.Run("preserves connection errors", func(t *testing.T) {

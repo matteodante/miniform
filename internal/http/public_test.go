@@ -67,9 +67,7 @@ func TestPublicHelpers(t *testing.T) {
 
 	t.Run("keeps repeated form values", func(t *testing.T) {
 		payload := map[string]any{}
-		appendFormValue(payload, "tag", "one")
-		appendFormValue(payload, "tag", "two")
-		appendFormValue(payload, "tag", "three")
+		setFormValues(payload, "tag", []string{"one", "two", "three"})
 		assert.Equal(t, []string{"one", "two", "three"}, payload["tag"])
 		setFormValues(payload, "single", []string{"value"})
 		assert.Equal(t, "value", payload["single"])

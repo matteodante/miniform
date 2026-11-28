@@ -13,9 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/template/html/v2"
+	"github.com/karloscodes/cartridge"
 	cartridgeconfig "github.com/karloscodes/cartridge/config"
+	cartridgetestsupport "github.com/karloscodes/cartridge/testsupport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -27,8 +28,10 @@ func TestErrorHandler(t *testing.T) {
 	t.Run("hides unexpected errors in production JSON", func(t *testing.T) {
 		cfg := &appconfig.Config{Config: &cartridgeconfig.Config{Environment: cartridgeconfig.Production}}
 		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-		app := fiber.New(fiber.Config{ErrorHandler: ErrorHandler(logger, cfg)})
-		app.Get("/failure", func(*fiber.Ctx) error {
+		app := cartridgetestsupport.NewTestServer(t, cartridgetestsupport.TestServerOptions{
+			ServerConfig: &cartridge.ServerConfig{ErrorHandler: ErrorHandler(logger, cfg)},
+		}).Server
+		app.Get("/failure", func(*cartridge.Context) error {
 			return errors.New("database password leaked")
 		})
 
@@ -44,12 +47,14 @@ func TestErrorHandler(t *testing.T) {
 		assert.NotContains(t, body["message"], "database password")
 	})
 
-	t.Run("preserves Fiber status and public message", func(t *testing.T) {
+	t.Run("preserves HTTP status and public message", func(t *testing.T) {
 		cfg := &appconfig.Config{Config: &cartridgeconfig.Config{Environment: cartridgeconfig.Production}}
 		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-		app := fiber.New(fiber.Config{ErrorHandler: ErrorHandler(logger, cfg)})
-		app.Get("/missing", func(*fiber.Ctx) error {
-			return fiber.ErrNotFound
+		app := cartridgetestsupport.NewTestServer(t, cartridgetestsupport.TestServerOptions{
+			ServerConfig: &cartridge.ServerConfig{ErrorHandler: ErrorHandler(logger, cfg)},
+		}).Server
+		app.Get("/missing", func(*cartridge.Context) error {
+			return cartridge.NewError(http.StatusNotFound)
 		})
 
 		req := httptest.NewRequestWithContext(t.Context(), "GET", "/missing", nil)
@@ -67,8 +72,10 @@ func TestErrorHandler(t *testing.T) {
 	t.Run("normalizes public submission handler failures", func(t *testing.T) {
 		cfg := &appconfig.Config{Config: &cartridgeconfig.Config{Environment: cartridgeconfig.Production}}
 		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-		app := fiber.New(fiber.Config{ErrorHandler: ErrorHandler(logger, cfg)})
-		app.Post("/forms/:slug/submit", func(*fiber.Ctx) error {
+		app := cartridgetestsupport.NewTestServer(t, cartridgetestsupport.TestServerOptions{
+			ServerConfig: &cartridge.ServerConfig{ErrorHandler: ErrorHandler(logger, cfg)},
+		}).Server
+		app.Post("/forms/:slug/submit", func(*cartridge.Context) error {
 			return errors.New("database password leaked")
 		})
 
@@ -78,8 +85,8 @@ func TestErrorHandler(t *testing.T) {
 		require.NoError(t, err)
 		defer resp.Body.Close()
 
-		assert.Equal(t, fiber.StatusInternalServerError, resp.StatusCode)
-		assert.Equal(t, fiber.MIMEApplicationJSON, resp.Header.Get(fiber.HeaderContentType))
+		assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+		assert.Equal(t, "application/json", resp.Header.Get("Content-Type"))
 		var body map[string]any
 		require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
 		assert.Equal(t, false, body["ok"])
@@ -90,14 +97,16 @@ func TestErrorHandler(t *testing.T) {
 	t.Run("normalizes public submission middleware failures", func(t *testing.T) {
 		cfg := &appconfig.Config{Config: &cartridgeconfig.Config{Environment: cartridgeconfig.Production}}
 		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-		app := fiber.New(fiber.Config{ErrorHandler: ErrorHandler(logger, cfg)})
-		app.Use(func(ctx *fiber.Ctx) error {
-			if ctx.Method() == fiber.MethodPost && fiber.RoutePatternMatch(ctx.Path(), "/forms/:slug/submit") {
-				return fiber.ErrRequestEntityTooLarge
+		app := cartridgetestsupport.NewTestServer(t, cartridgetestsupport.TestServerOptions{
+			ServerConfig: &cartridge.ServerConfig{ErrorHandler: ErrorHandler(logger, cfg)},
+		}).Server
+		app.Use(func(ctx *cartridge.Context) error {
+			if ctx.Method() == http.MethodPost && ctx.Request().Pattern == "POST /forms/{slug}/submit" {
+				return cartridge.NewError(http.StatusRequestEntityTooLarge)
 			}
 			return ctx.Next()
 		})
-		app.Post("/forms/:slug/submit", func(ctx *fiber.Ctx) error { return ctx.SendStatus(fiber.StatusNoContent) })
+		app.Post("/forms/:slug/submit", func(ctx *cartridge.Context) error { return ctx.SendStatus(http.StatusNoContent) })
 
 		req := httptest.NewRequestWithContext(t.Context(), "POST", "/forms/contact/submit", nil)
 		req.Header.Set("Accept", "text/html")
@@ -105,7 +114,7 @@ func TestErrorHandler(t *testing.T) {
 		require.NoError(t, err)
 		defer resp.Body.Close()
 
-		assert.Equal(t, fiber.StatusRequestEntityTooLarge, resp.StatusCode)
+		assert.Equal(t, http.StatusRequestEntityTooLarge, resp.StatusCode)
 		var body map[string]any
 		require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
 		assert.Equal(t, false, body["ok"])
@@ -116,7 +125,7 @@ func TestErrorHandler(t *testing.T) {
 		cfg := &appconfig.Config{Config: &cartridgeconfig.Config{Environment: cartridgeconfig.Production}}
 		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 		app := errorTestApp(t, logger, cfg)
-		app.Get("/missing", func(*fiber.Ctx) error { return fiber.ErrNotFound })
+		app.Get("/missing", func(*cartridge.Context) error { return cartridge.NewError(http.StatusNotFound) })
 
 		req := httptest.NewRequestWithContext(t.Context(), "GET", "/missing", nil)
 		req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
@@ -125,8 +134,8 @@ func TestErrorHandler(t *testing.T) {
 		defer resp.Body.Close()
 
 		assert.Equal(t, 404, resp.StatusCode)
-		assert.Equal(t, fiber.MIMETextHTMLCharsetUTF8, resp.Header.Get(fiber.HeaderContentType))
-		assert.Equal(t, fiber.HeaderAccept, resp.Header.Get(fiber.HeaderVary))
+		assert.Equal(t, "text/html; charset=utf-8", resp.Header.Get("Content-Type"))
+		assert.Equal(t, "Accept", resp.Header.Get("Vary"))
 		body, err := io.ReadAll(resp.Body)
 		require.NoError(t, err)
 		assert.Contains(t, string(body), "<!DOCTYPE html>")
@@ -140,7 +149,7 @@ func TestErrorHandler(t *testing.T) {
 		cfg := &appconfig.Config{Config: &cartridgeconfig.Config{Environment: cartridgeconfig.Production}}
 		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 		app := errorTestApp(t, logger, cfg)
-		app.Get("/missing", func(*fiber.Ctx) error { return fiber.ErrNotFound })
+		app.Get("/missing", func(*cartridge.Context) error { return cartridge.NewError(http.StatusNotFound) })
 
 		req := httptest.NewRequestWithContext(t.Context(), "GET", "/missing", nil)
 		req.Header.Set("Accept", "text/html")
@@ -157,7 +166,7 @@ func TestErrorHandler(t *testing.T) {
 		cfg := &appconfig.Config{Config: &cartridgeconfig.Config{Environment: cartridgeconfig.Production}}
 		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 		app := errorTestApp(t, logger, cfg)
-		app.Get("/failure", func(*fiber.Ctx) error { return errors.New("database unavailable") })
+		app.Get("/failure", func(*cartridge.Context) error { return errors.New("database unavailable") })
 
 		req := httptest.NewRequestWithContext(t.Context(), "GET", "/failure", nil)
 		req.Header.Set("Accept", "text/html")
@@ -174,7 +183,7 @@ func TestErrorHandler(t *testing.T) {
 	})
 }
 
-func errorTestApp(t *testing.T, logger *slog.Logger, cfg *appconfig.Config) *fiber.App {
+func errorTestApp(t *testing.T, logger *slog.Logger, cfg *appconfig.Config) *cartridge.Server {
 	t.Helper()
 	engine := html.NewFileSystem(http.FS(web.Templates), ".html")
 	engine.AddFunc("render", func(name string, data any) (template.HTML, error) {
@@ -196,7 +205,9 @@ func errorTestApp(t *testing.T, logger *slog.Logger, cfg *appconfig.Config) *fib
 	for name, function := range TemplateFuncs() {
 		engine.AddFunc(name, function)
 	}
-	return fiber.New(fiber.Config{Views: engine, ErrorHandler: ErrorHandler(logger, cfg)})
+	return cartridgetestsupport.NewTestServer(t, cartridgetestsupport.TestServerOptions{
+		ServerConfig: &cartridge.ServerConfig{ViewsEngine: engine, ErrorHandler: ErrorHandler(logger, cfg)},
+	}).Server
 }
 
 func TestTemplateFuncs(t *testing.T) {
@@ -240,10 +251,10 @@ func TestClientIP(t *testing.T) {
 func TestSecurityHeaders(t *testing.T) {
 	t.Run("adds browser defenses and a matching template nonce", func(t *testing.T) {
 		cfg := &appconfig.Config{Config: &cartridgeconfig.Config{Environment: cartridgeconfig.Production}}
-		app := fiber.New()
+		app := cartridgetestsupport.NewTestServer(t).Server
 		app.Use(SecurityHeaders(cfg))
-		app.Get("/admin/settings", func(ctx *fiber.Ctx) error {
-			return ctx.JSON(TemplateSecurity(ctx, fiber.Map{}))
+		app.Get("/admin/settings", func(ctx *cartridge.Context) error {
+			return ctx.JSON(TemplateSecurity(ctx, cartridge.Map{}))
 		})
 
 		response, err := app.Test(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/admin/settings", nil))
@@ -265,9 +276,9 @@ func TestSecurityHeaders(t *testing.T) {
 
 	t.Run("does not advertise HSTS without production HTTPS", func(t *testing.T) {
 		cfg := &appconfig.Config{Config: &cartridgeconfig.Config{Environment: cartridgeconfig.Development}}
-		app := fiber.New()
+		app := cartridgetestsupport.NewTestServer(t).Server
 		app.Use(SecurityHeaders(cfg))
-		app.Get("/", func(ctx *fiber.Ctx) error { return ctx.SendStatus(fiber.StatusNoContent) })
+		app.Get("/", func(ctx *cartridge.Context) error { return ctx.SendStatus(http.StatusNoContent) })
 
 		response, err := app.Test(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
 		require.NoError(t, err)

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/karloscodes/cartridge"
 	cartridgeconfig "github.com/karloscodes/cartridge/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -136,19 +136,18 @@ func TestAppLifecycle(t *testing.T) {
 		require.NoError(t, err)
 		requestStarted := make(chan struct{})
 		requestCanceled := make(chan struct{})
-		app.Server.App().Get("/_test/wait", func(ctx *fiber.Ctx) error {
+		app.Server.Get("/_test/wait", func(ctx *cartridge.Context) error {
 			close(requestStarted)
-			<-ctx.UserContext().Done()
+			<-ctx.Context().Done()
 			close(requestCanceled)
-			return ctx.SendStatus(fiber.StatusNoContent)
+			return ctx.SendStatus(http.StatusNoContent)
 		})
 		untrackedUpload := filepath.Join(storage, "uploads", "restored-later", "attachment.txt")
 		require.NoError(t, os.MkdirAll(filepath.Dir(untrackedUpload), 0o700))
 		require.NoError(t, os.WriteFile(untrackedUpload, []byte("attachment"), 0o600))
 		require.NoError(t, RunMigrations(context.Background(), app))
 		assert.FileExists(t, untrackedUpload)
-		assert.Equal(t, forms.MaxRequestBodySize, app.Server.App().Server().MaxRequestBodySize)
-		assert.Equal(t, 32, app.Server.App().Server().Concurrency)
+		assert.Equal(t, 32, app.Config.RequestConcurrency)
 
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
@@ -170,11 +169,10 @@ func TestAppLifecycle(t *testing.T) {
 		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/forms/missing/submit?token=x", bytes.NewReader(make([]byte, forms.MaxRequestBodySize+1)))
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("Origin", "https://example.com")
-		response, err := app.Server.App().Test(request, -1)
-		require.ErrorContains(t, err, "body size exceeds the given limit")
-		if response != nil {
-			require.NoError(t, response.Body.Close())
-		}
+		response, err := app.Server.Test(request, -1)
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusRequestEntityTooLarge, response.StatusCode)
+		require.NoError(t, response.Body.Close())
 
 		requestDone := make(chan struct{})
 		waitingRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://127.0.0.1:"+port+"/_test/wait", nil)

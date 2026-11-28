@@ -27,7 +27,7 @@ func TestPublicSubmissionRoutes(t *testing.T) {
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("Origin", "https://example.com")
 
-		response, err := server.App.Test(request, -1)
+		response, err := server.Server.Test(request, -1)
 		require.NoError(t, err)
 		defer response.Body.Close()
 		require.Equal(t, http.StatusOK, response.StatusCode)
@@ -48,7 +48,7 @@ func TestPublicSubmissionRoutes(t *testing.T) {
 					"/forms/contact/submit?token=secret-token", strings.NewReader(body))
 				request.Header.Set("Content-Type", "application/json")
 				request.Header.Set("Origin", "https://example.com")
-				response, err := server.App.Test(request, -1)
+				response, err := server.Server.Test(request, -1)
 				require.NoError(t, err)
 				defer response.Body.Close()
 				assert.Equal(t, http.StatusBadRequest, response.StatusCode)
@@ -66,7 +66,7 @@ func TestPublicSubmissionRoutes(t *testing.T) {
 		request.Header.Set("Access-Control-Request-Method", http.MethodPost)
 		request.Header.Set("Access-Control-Request-Headers", "Content-Type")
 
-		response, err := server.App.Test(request, -1)
+		response, err := server.Server.Test(request, -1)
 		require.NoError(t, err)
 		defer response.Body.Close()
 
@@ -88,7 +88,7 @@ func TestPublicSubmissionRoutes(t *testing.T) {
 		)
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		request.Header.Set("Origin", "https://example.com")
-		response, err := server.App.Test(request, -1)
+		response, err := server.Server.Test(request, -1)
 		require.NoError(t, err)
 		defer response.Body.Close()
 
@@ -119,7 +119,7 @@ func TestPublicSubmissionRoutes(t *testing.T) {
 				)
 				request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 				request.Header.Set("Origin", "https://example.com")
-				response, err := server.App.Test(request, -1)
+				response, err := server.Server.Test(request, -1)
 				require.NoError(t, err)
 				defer response.Body.Close()
 

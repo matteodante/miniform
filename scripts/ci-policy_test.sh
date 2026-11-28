@@ -114,9 +114,4 @@ if grep -Fq 'CronUpdates: true' "$root/cmd/miniform/main.go"; then
 	exit 1
 fi
 
-if grep -Fq 'Compress: true' "$root/internal/assets.go"; then
-	echo "development server generates non-reproducible Fiber sidecars" >&2
-	exit 1
-fi
-
 echo "CI policy checks passed"

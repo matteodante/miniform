@@ -21,7 +21,7 @@ Project-specific skills live in `.agents/skills`. Load every skill that matches 
 | Operating a Miniform instance through its CLI | `miniform-cli` |
 | Writing, refactoring, or reviewing Go code | `miniform-code-style` |
 | Domain errors, HTTP error mapping, or error logging | `miniform-error-handling` |
-| Fiber/Cartridge handlers, routes, middleware, or CORS | `miniform-http-routing` |
+| Cartridge handlers, routes, middleware, or CORS | `miniform-http-routing` |
 | Any GORM or SQLite mutation | `miniform-sqlite-writes` |
 | Go or Playwright tests and test helpers | `miniform-testing` |
 
@@ -42,9 +42,9 @@ Each context owns its domain logic and data access. Avoid cross-context direct d
 
 ### Cartridge Context Pattern
 
-Handlers receive `cartridge.Context`, which embeds the Fiber context and exposes the logger, configuration, database manager, and session manager.
+Handlers receive `cartridge.Context`, which wraps the Go HTTP request and response writer and exposes the logger, configuration, database manager, and session manager.
 
-**Important:** Access dependencies via fields, not `fiber.Ctx.Locals()`. Use `ctx.DB()` for database access.
+Access dependencies through fields and use the request context for cancellable work.
 
 ### Application Lifecycle
 

@@ -1,6 +1,6 @@
 ---
 name: miniform-error-handling
-description: Design consistent Miniform domain and HTTP error flows. Use when adding sentinel or typed errors, wrapping failures, mapping errors to Fiber responses, changing the global error handler, logging failures, or reviewing information exposure.
+description: Design consistent Miniform domain and HTTP error flows. Use when adding sentinel or typed errors, wrapping failures, mapping errors to HTTP responses, changing the global error handler, logging failures, or reviewing information exposure.
 ---
 
 # Miniform Error Handling
@@ -17,7 +17,7 @@ description: Design consistent Miniform domain and HTTP error flows. Use when ad
 
 - Use sentinel errors for stable categories and typed errors when structured context matters.
 - Preserve identity through `fmt.Errorf("operation: %w", err)` and check with `errors.Is` or `errors.As`.
-- Use Fiber errors for standard HTTP outcomes when no richer response is required.
+- Use Cartridge errors for standard HTTP outcomes when no richer response is required.
 - Log unexpected failures once with request or entity context; avoid duplicate logging at every layer.
 - Never log passwords, tokens, secrets, raw authorization headers, or sensitive submission payloads.
 - Return stable public messages; do not expose internal database or stack details to clients.

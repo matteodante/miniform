@@ -33,7 +33,7 @@ Shutdown is ordered: cancel jobs and request contexts, stop accepting HTTP work,
 
 ## Request context
 
-Handlers receive `cartridge.Context`, which exposes the logger, configuration, database manager, session manager, and Fiber request. They use context fields and `ctx.DB()` rather than storing application dependencies in arbitrary Fiber locals. The application attaches a cancellable Go context to every request so database work and synchronous Turnstile verification stop during shutdown. The background runner separately propagates its application context into webhook and SMTP delivery.
+Handlers receive `cartridge.Context`, which exposes the logger, configuration, database manager, session manager, and Go HTTP request. Dependencies are exposed through the context fields. Database work and synchronous Turnstile verification use the request context, which is canceled when the client disconnects or the server shuts down. The background runner separately propagates its application context into webhook and SMTP delivery.
 
 ## SQLite write model
 
@@ -71,7 +71,7 @@ The management binary serializes deployment commands with a host lock. Update pu
 
 ## Assets and packaging
 
-Templates and an explicit allowlist of static assets are embedded with `go:embed`; development-only Fiber compression sidecars are neither generated nor packaged. The OCI image uses a multi-stage build and the same application binary. Runtime state belongs under the configured data directory; the application image is replaceable.
+Templates and an explicit allowlist of static assets are embedded with `go:embed`. The OCI image uses a multi-stage build and the same application binary. Runtime state belongs under the configured data directory.
 
 ## Design constraints
 

@@ -14,7 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/karloscodes/cartridge"
 
 	"github.com/matteodante/miniform/internal/config"
 )
@@ -45,10 +45,14 @@ func TemplateFuncs() map[string]any {
 	}
 }
 
-func ClientIP(ctx *fiber.Ctx, mode config.ProxyMode) string {
+func ClientIP(ctx *cartridge.Context, mode config.ProxyMode) string {
+	peer := ctx.Request().RemoteAddr
+	if host, _, err := net.SplitHostPort(peer); err == nil {
+		peer = host
+	}
 	return clientIP(
-		ctx.Context().RemoteIP().String(),
-		ctx.Get(fiber.HeaderXForwardedFor),
+		peer,
+		ctx.Get("X-Forwarded-For"),
 		ctx.Get("X-Real-IP"),
 		mode,
 	)
@@ -75,28 +79,23 @@ func clientIP(remoteIP, forwardedFor, realIP string, mode config.ProxyMode) stri
 	return address.String()
 }
 
-func RequireUncompressedBody(ctx *fiber.Ctx) error {
-	allowed := true
-	for name, value := range ctx.Request().Header.All() {
-		if !strings.EqualFold(string(name), fiber.HeaderContentEncoding) || len(value) == 0 {
+func RequireUncompressedBody(ctx *cartridge.Context) error {
+	for _, value := range ctx.Request().Header.Values("Content-Encoding") {
+		if value == "" {
 			continue
 		}
-		for encoding := range strings.SplitSeq(string(value), ",") {
+		for encoding := range strings.SplitSeq(value, ",") {
 			if !strings.EqualFold(strings.TrimSpace(encoding), "identity") {
-				allowed = false
+				return cartridge.NewError(http.StatusUnsupportedMediaType, "compressed request bodies are not supported")
 			}
 		}
 	}
-	if !allowed {
-		return fiber.NewError(fiber.StatusUnsupportedMediaType, "compressed request bodies are not supported")
-	}
-	// MultipartForm treats identity as an unsupported encoding rather than a no-op.
-	ctx.Request().Header.Del(fiber.HeaderContentEncoding)
+	ctx.Request().Header.Del("Content-Encoding")
 	return ctx.Next()
 }
 
-func SecurityHeaders(cfg *config.Config) fiber.Handler {
-	return func(ctx *fiber.Ctx) error {
+func SecurityHeaders(cfg *config.Config) cartridge.HandlerFunc {
+	return func(ctx *cartridge.Context) error {
 		nonceBytes := make([]byte, 18)
 		if _, err := rand.Read(nonceBytes); err != nil {
 			return fmt.Errorf("generate content security policy nonce: %w", err)
@@ -129,67 +128,67 @@ func SecurityHeaders(cfg *config.Config) fiber.Handler {
 			ctx.Set("Strict-Transport-Security", "max-age=31536000")
 		}
 		if strings.HasPrefix(ctx.Path(), "/admin") {
-			ctx.Set(fiber.HeaderCacheControl, "no-store")
-			ctx.Set(fiber.HeaderPragma, "no-cache")
-			ctx.Set(fiber.HeaderExpires, "0")
+			ctx.Set("Cache-Control", "no-store")
+			ctx.Set("Pragma", "no-cache")
+			ctx.Set("Expires", "0")
 		}
 		return ctx.Next()
 	}
 }
 
-func TemplateSecurity(ctx *fiber.Ctx, values fiber.Map) fiber.Map {
+func TemplateSecurity(ctx *cartridge.Context, values cartridge.Map) cartridge.Map {
 	if values == nil {
-		values = fiber.Map{}
+		values = cartridge.Map{}
 	}
 	values["CSPNonce"], _ = ctx.Locals(cspNonceLocal).(string)
 	return values
 }
 
-func ErrorHandler(logger *slog.Logger, cfg *config.Config) fiber.ErrorHandler {
-	return func(ctx *fiber.Ctx, failure error) error {
+func ErrorHandler(logger *slog.Logger, cfg *config.Config) cartridge.ErrorHandler {
+	return func(ctx *cartridge.Context, failure error) error {
 		status, message := publicError(failure, cfg.IsDevelopment())
 		logger.Error("HTTP request failed",
 			slog.Int("status", status), slog.String("method", ctx.Method()),
 			slog.String("path", ctx.Path()), slog.Any("error", failure),
 		)
-		ctx.Vary(fiber.HeaderAccept)
-		if ctx.Method() == fiber.MethodPost && fiber.RoutePatternMatch(ctx.Path(), "/forms/:slug/submit") {
-			return ctx.Status(status).JSON(fiber.Map{"ok": false, "error": message})
+		ctx.Vary("Accept")
+		if ctx.Method() == http.MethodPost && ctx.Request().Pattern == "POST /forms/{slug}/submit" {
+			return ctx.Status(status).JSON(cartridge.Map{"ok": false, "error": message})
 		}
-		if ctx.Accepts(fiber.MIMETextHTML, fiber.MIMEApplicationJSON) == fiber.MIMEApplicationJSON {
-			return ctx.Status(status).JSON(fiber.Map{"error": http.StatusText(status), "message": message})
+		if ctx.Accepts("text/html", "application/json") == "application/json" {
+			return ctx.Status(status).JSON(cartridge.Map{"error": http.StatusText(status), "message": message})
 		}
-		if status == fiber.StatusInternalServerError {
-			return ctx.Status(status).Render("layouts/base", TemplateSecurity(ctx, fiber.Map{
+		if status == http.StatusInternalServerError {
+			return ctx.Status(status).Render("layouts/base", TemplateSecurity(ctx, cartridge.Map{
 				"Title": "500 - Internal Server Error", "ContentView": "errors/500/content",
 				"DevMode": cfg.IsDevelopment(), "ErrorMessage": message, "HideHeaderActions": true,
 			}), "")
 		}
-		if status >= fiber.StatusBadRequest && status < fiber.StatusInternalServerError {
+		if status >= http.StatusBadRequest && status < http.StatusInternalServerError {
 			const recoveryURL = "/admin/submissions"
 			if ctx.Get("HX-Request") == "true" {
 				ctx.Set("HX-Redirect", recoveryURL)
 			}
-			return ctx.Status(status).Render("layouts/base", TemplateSecurity(ctx, fiber.Map{
+			return ctx.Status(status).Render("layouts/base", TemplateSecurity(ctx, cartridge.Map{
 				"Title":       fmt.Sprintf("%d - %s", status, http.StatusText(status)),
 				"ContentView": "errors/4xx/content", "Status": status,
 				"ErrorMessage": message, "RecoveryURL": recoveryURL, "HideHeaderActions": true,
 			}), "")
 		}
-		ctx.Set(fiber.HeaderContentType, fiber.MIMETextHTMLCharsetUTF8)
+		ctx.Set("Content-Type", "text/html; charset=utf-8")
 		return ctx.Status(status).SendString(fmt.Sprintf("Error: %d - %s", status, message))
 	}
 }
 
 func publicError(err error, development bool) (int, string) {
-	var fiberError *fiber.Error
-	if errors.As(err, &fiberError) {
-		return fiberError.Code, fiberError.Message
+	var responseError *cartridge.Error
+	if errors.As(err, &responseError) {
+		return responseError.Code, responseError.Message
 	}
 	if development {
-		return fiber.StatusInternalServerError, err.Error()
+		return http.StatusInternalServerError, err.Error()
 	}
-	return fiber.StatusInternalServerError, fiber.ErrInternalServerError.Message
+	return http.StatusInternalServerError, http.StatusText(http.StatusInternalServerError)
 }
 
 func asUTC(value any) (time.Time, bool) {

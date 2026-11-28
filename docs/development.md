@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- Go 1.27.3
+- Go 1.27.4
 - A working C compiler for `go-sqlite3`
 - Node.js 24 or newer and npm
 - `make`

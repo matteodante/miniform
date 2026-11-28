@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
 	"github.com/karloscodes/cartridge"
 	"gorm.io/gorm"
 
@@ -15,8 +14,8 @@ import (
 	"github.com/matteodante/miniform/internal/config"
 )
 
-func RequireSession(session *cartridge.SessionManager, database cartridge.DBManager, cfg *config.Config) fiber.Handler {
-	return func(ctx *fiber.Ctx) error {
+func RequireSession(session *cartridge.SessionManager, database cartridge.DBManager, cfg *config.Config) cartridge.HandlerFunc {
+	return func(ctx *cartridge.Context) error {
 		if !session.IsAuthenticated(ctx) {
 			return browserRedirect(ctx, "/admin/login")
 		}
@@ -29,16 +28,16 @@ func RequireSession(session *cartridge.SessionManager, database cartridge.DBMana
 		if !ok {
 			return clearSessionAndRedirect(session, ctx)
 		}
-		user, err := accounts.FindByID(db.WithContext(ctx.UserContext()), userID)
+		user, err := accounts.FindByID(db.WithContext(ctx.Context()), userID)
 		if errors.Is(err, accounts.ErrUserNotFound) {
 			return clearSessionAndRedirect(session, ctx)
 		}
 		if err != nil {
-			return fiber.ErrInternalServerError
+			return cartridge.NewError(http.StatusInternalServerError)
 		}
-		active, err := accounts.IsSessionActive(db.WithContext(ctx.UserContext()), user.ID, token, time.Now())
+		active, err := accounts.IsSessionActive(db.WithContext(ctx.Context()), user.ID, token, time.Now())
 		if err != nil {
-			return fiber.ErrInternalServerError
+			return cartridge.NewError(http.StatusInternalServerError)
 		}
 		if !active {
 			return clearSessionAndRedirect(session, ctx)
@@ -47,8 +46,8 @@ func RequireSession(session *cartridge.SessionManager, database cartridge.DBMana
 	}
 }
 
-func RequirePasswordChanged(session *cartridge.SessionManager, database cartridge.DBManager) fiber.Handler {
-	return func(ctx *fiber.Ctx) error {
+func RequirePasswordChanged(session *cartridge.SessionManager, database cartridge.DBManager) cartridge.HandlerFunc {
+	return func(ctx *cartridge.Context) error {
 		userID, ok := session.GetUserID(ctx)
 		if !ok {
 			return browserRedirect(ctx, "/admin/login")
@@ -57,13 +56,13 @@ func RequirePasswordChanged(session *cartridge.SessionManager, database cartridg
 		if err != nil {
 			return err
 		}
-		user, err := accounts.FindByID(db.WithContext(ctx.UserContext()), userID)
+		user, err := accounts.FindByID(db.WithContext(ctx.Context()), userID)
 		if errors.Is(err, accounts.ErrUserNotFound) {
 			session.ClearSession(ctx)
 			return browserRedirect(ctx, "/admin/login")
 		}
 		if err != nil {
-			return fiber.ErrInternalServerError
+			return cartridge.NewError(http.StatusInternalServerError)
 		}
 		if user.PasswordChangeRequired {
 			return browserRedirect(ctx, "/admin/settings")
@@ -86,15 +85,15 @@ func sessionDatabase(database cartridge.DBManager) (*gorm.DB, error) {
 	return db, nil
 }
 
-func clearSessionAndRedirect(session *cartridge.SessionManager, ctx *fiber.Ctx) error {
+func clearSessionAndRedirect(session *cartridge.SessionManager, ctx *cartridge.Context) error {
 	session.ClearSession(ctx)
 	return browserRedirect(ctx, "/admin/login")
 }
 
-func browserRedirect(ctx *fiber.Ctx, location string) error {
+func browserRedirect(ctx *cartridge.Context, location string) error {
 	if ctx.Get("HX-Request") == "true" {
 		ctx.Set("HX-Redirect", location)
-		return ctx.SendStatus(fiber.StatusOK)
+		return ctx.SendStatus(http.StatusOK)
 	}
 	return ctx.Redirect(location)
 }
@@ -118,39 +117,59 @@ func AdminLoginSubmit(ctx *cartridge.Context, cfg *config.Config) error {
 			return renderLogin(ctx, db, "Invalid credentials")
 		}
 		ctx.Logger.Error("authenticate admin", slog.Any("error", err))
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	if ctx.Session == nil {
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
-	if err := ctx.Session.SetSession(ctx.Ctx, user.ID); err != nil {
+	if err := ctx.Session.SetSession(ctx, user.ID); err != nil {
 		ctx.Logger.Error("start admin session", slog.Uint64("user_id", uint64(user.ID)), slog.Any("error", err))
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
-	cookie, err := http.ParseSetCookie(string(ctx.Response().Header.PeekCookie(cfg.SessionCookieName())))
-	if err != nil || cookie.Value == "" {
-		ctx.Session.ClearSession(ctx.Ctx)
-		ctx.Logger.Error("read new admin session cookie", slog.Any("error", err))
-		return fiber.ErrInternalServerError
+	response := http.Response{Header: ctx.Response().Header()}
+	var token string
+	for _, cookie := range response.Cookies() {
+		if cookie.Name == cfg.SessionCookieName() {
+			token = cookie.Value
+		}
 	}
-	expiresAt, err := accounts.SessionExpiresAt(cookie.Value)
+	if token == "" {
+		cancelIssuedSession(ctx, cfg.SessionCookieName())
+		ctx.Logger.Error("read new admin session cookie")
+		return cartridge.NewError(http.StatusInternalServerError)
+	}
+	expiresAt, err := accounts.SessionExpiresAt(token)
 	if err != nil {
-		ctx.Session.ClearSession(ctx.Ctx)
+		cancelIssuedSession(ctx, cfg.SessionCookieName())
 		ctx.Logger.Error("parse new admin session", slog.Any("error", err))
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
-	if err := accounts.RegisterSession(ctx.Logger, db, user, cookie.Value, expiresAt); err != nil {
-		ctx.Session.ClearSession(ctx.Ctx)
+	if err := accounts.RegisterSession(ctx.Logger, db, user, token, expiresAt); err != nil {
+		cancelIssuedSession(ctx, cfg.SessionCookieName())
 		if errors.Is(err, accounts.ErrInvalidCredentials) {
 			return renderLogin(ctx, db, "Invalid credentials")
 		}
 		ctx.Logger.Error("register admin session", slog.Any("error", err))
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	if user.PasswordChangeRequired {
 		return ctx.Redirect("/admin/settings")
 	}
 	return ctx.Redirect("/admin/submissions")
+}
+
+func cancelIssuedSession(ctx *cartridge.Context, name string) {
+	ctx.Session.ClearSession(ctx)
+	headers := ctx.Response().Header()
+	cookies := headers.Values("Set-Cookie")
+	headers.Del("Set-Cookie")
+	for index, value := range cookies {
+		cookie, err := http.ParseSetCookie(value)
+		if err == nil && cookie.Name == name && index != len(cookies)-1 {
+			continue
+		}
+		headers.Add("Set-Cookie", value)
+	}
 }
 
 func AdminLogout(ctx *cartridge.Context, cfg *config.Config) error {
@@ -162,15 +181,15 @@ func AdminLogout(ctx *cartridge.Context, cfg *config.Config) error {
 		token := ctx.Cookies(cfg.SessionCookieName())
 		if err := accounts.RevokeSession(ctx.Logger, db, token); err != nil {
 			ctx.Logger.Error("revoke admin session", slog.Any("error", err))
-			return fiber.ErrInternalServerError
+			return cartridge.NewError(http.StatusInternalServerError)
 		}
-		ctx.Session.ClearSession(ctx.Ctx)
+		ctx.Session.ClearSession(ctx)
 	}
 	return ctx.Redirect("/admin/login")
 }
 
 func renderLogin(ctx *cartridge.Context, db *gorm.DB, message string) error {
-	return renderPage(ctx, "Sign in", "admin/login/content", fiber.Map{
+	return renderPage(ctx, "Sign in", "admin/login/content", cartridge.Map{
 		"Error": message, "HideHeaderActions": true,
 		"ShowTemporaryPasswordHelp": accounts.RequiresPasswordChange(db),
 	})

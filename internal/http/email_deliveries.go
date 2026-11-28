@@ -4,10 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"strings"
 
-	"github.com/gofiber/fiber/v2"
 	"github.com/karloscodes/cartridge"
 	"gorm.io/gorm"
 
@@ -47,7 +47,7 @@ func AdminFormEmailCreate(ctx *cartridge.Context) error {
 		return renderEmailDeliveryEditor(ctx, db, form, draft, validation.Message)
 	}
 	ctx.Logger.Error("create email notification", slog.Uint64("form_id", uint64(form.ID)), slog.Any("error", err))
-	return fiber.ErrInternalServerError
+	return cartridge.NewError(http.StatusInternalServerError)
 }
 
 func AdminFormEmailEdit(ctx *cartridge.Context) error {
@@ -84,7 +84,7 @@ func AdminFormEmailPreview(ctx *cartridge.Context) error {
 		return emailPreviewError(ctx, "The selected submission does not belong to this endpoint")
 	}
 	if err != nil {
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 
 	delivery := emailDeliveryDraft(emailDeliveryParams(ctx, form.ID, 0))
@@ -105,7 +105,7 @@ func AdminFormEmailPreview(ctx *cartridge.Context) error {
 		return emailPreviewError(ctx, "The selected email route is unavailable")
 	}
 	if err != nil {
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	from, err := integrations.MailerSender(profile)
 	if err != nil {
@@ -121,8 +121,8 @@ func AdminFormEmailPreview(ctx *cartridge.Context) error {
 		return emailPreviewError(ctx, err.Error())
 	}
 
-	ctx.Set(fiber.HeaderCacheControl, "no-store")
-	return ctx.JSON(fiber.Map{
+	ctx.Set("Cache-Control", "no-store")
+	return ctx.JSON(cartridge.Map{
 		"ok": true, "submission_id": submission.ID, "from": from, "to": recipients, "reply_to": replyTo,
 		"subject": rendered.Subject, "format": rendered.Format,
 		"text": rendered.TextBody, "html": rendered.HTMLBody,
@@ -148,7 +148,7 @@ func AdminFormEmailUpdate(ctx *cartridge.Context) error {
 		return ctx.Redirect(fmt.Sprintf("/admin/forms/%d", form.ID))
 	}
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return fiber.ErrNotFound
+		return cartridge.NewError(http.StatusNotFound)
 	}
 	var validation *forms.ValidationError
 	if errors.As(err, &validation) {
@@ -157,7 +157,7 @@ func AdminFormEmailUpdate(ctx *cartridge.Context) error {
 	}
 	ctx.Logger.Error("update email notification",
 		slog.Uint64("form_id", uint64(form.ID)), slog.Uint64("email_delivery_id", uint64(deliveryID)), slog.Any("error", err))
-	return fiber.ErrInternalServerError
+	return cartridge.NewError(http.StatusInternalServerError)
 }
 
 func AdminFormEmailDelete(ctx *cartridge.Context) error {
@@ -175,11 +175,11 @@ func AdminFormEmailDelete(ctx *cartridge.Context) error {
 	}
 	if err := forms.DeleteEmailDelivery(ctx.Logger, db, form.ID, deliveryID); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return fiber.ErrNotFound
+			return cartridge.NewError(http.StatusNotFound)
 		}
 		ctx.Logger.Error("delete email notification",
 			slog.Uint64("form_id", uint64(form.ID)), slog.Uint64("email_delivery_id", uint64(deliveryID)), slog.Any("error", err))
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	return ctx.Redirect(fmt.Sprintf("/admin/forms/%d", form.ID))
 }
@@ -187,7 +187,7 @@ func AdminFormEmailDelete(ctx *cartridge.Context) error {
 func renderEmailDeliveryEditor(ctx *cartridge.Context, db *gorm.DB, form *forms.Form, delivery *forms.EmailDelivery, message string) error {
 	mailers, err := integrations.ListMailerProfiles(db)
 	if err != nil {
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	if delivery == nil {
 		delivery = &forms.EmailDelivery{
@@ -207,10 +207,10 @@ func renderEmailDeliveryEditor(ctx *cartridge.Context, db *gorm.DB, form *forms.
 	}
 	submissions, err := forms.GetSubmissions(db, form.ID, 25)
 	if err != nil {
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	return renderPage(ctx, title,
-		"admin/forms/email/content", fiber.Map{
+		"admin/forms/email/content", cartridge.Map{
 			"Error": message, "Form": form, "Delivery": delivery, "IsEdit": delivery.ID != 0,
 			"SelectedMailerProfileID": selectedMailerID,
 			"MailerProfiles":          mailers, "SubjectTemplate": forms.EffectiveEmailSubject(delivery),
@@ -220,8 +220,8 @@ func renderEmailDeliveryEditor(ctx *cartridge.Context, db *gorm.DB, form *forms.
 }
 
 func emailPreviewError(ctx *cartridge.Context, message string) error {
-	ctx.Set(fiber.HeaderCacheControl, "no-store")
-	return ctx.Status(fiber.StatusUnprocessableEntity).JSON(fiber.Map{"ok": false, "error": message})
+	ctx.Set("Cache-Control", "no-store")
+	return ctx.Status(http.StatusUnprocessableEntity).JSON(cartridge.Map{"ok": false, "error": message})
 }
 
 func displayEmailDelivery(delivery *forms.EmailDelivery) *forms.EmailDelivery {
@@ -263,10 +263,10 @@ func requestedEmailDelivery(ctx *cartridge.Context, db *gorm.DB, formID uint) (*
 	}
 	delivery, err := forms.GetEmailDelivery(db, formID, id)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, fiber.ErrNotFound
+		return nil, cartridge.NewError(http.StatusNotFound)
 	}
 	if err != nil {
-		return nil, fiber.ErrInternalServerError
+		return nil, cartridge.NewError(http.StatusInternalServerError)
 	}
 	return delivery, nil
 }
@@ -274,7 +274,7 @@ func requestedEmailDelivery(ctx *cartridge.Context, db *gorm.DB, formID uint) (*
 func requestedEmailDeliveryID(ctx *cartridge.Context) (uint, error) {
 	id, err := strconv.ParseUint(strings.TrimSpace(ctx.Params("delivery_id")), 10, 32)
 	if err != nil || id == 0 {
-		return 0, fiber.ErrNotFound
+		return 0, cartridge.NewError(http.StatusNotFound)
 	}
 	return uint(id), nil
 }

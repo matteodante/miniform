@@ -2,12 +2,14 @@ package http
 
 import (
 	"errors"
+	"io"
 	"log/slog"
+	"mime/multipart"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
 	"github.com/karloscodes/cartridge"
 	"gorm.io/gorm"
 
@@ -31,6 +33,11 @@ type publicFailure struct {
 func (failure *publicFailure) Error() string { return failure.message }
 
 func PublicFormSubmission(ctx *cartridge.Context, cfg *config.Config) error {
+	defer func() {
+		if form := ctx.Request().MultipartForm; form != nil {
+			_ = form.RemoveAll()
+		}
+	}()
 	db, err := requestDB(ctx)
 	if err != nil {
 		return err
@@ -39,27 +46,28 @@ func PublicFormSubmission(ctx *cartridge.Context, cfg *config.Config) error {
 	if err != nil {
 		var failure *publicFailure
 		if !errors.As(err, &failure) {
-			return fiber.ErrInternalServerError
+			return cartridge.NewError(http.StatusInternalServerError)
 		}
 		return jsonError(ctx, failure.status, failure.message)
 	}
 
 	payload, err := extractSubmissionPayload(ctx, cfg)
 	if err != nil {
-		status := fiber.StatusBadRequest
-		if errors.Is(err, errPayloadTooLarge) {
-			status = fiber.StatusRequestEntityTooLarge
+		status := http.StatusBadRequest
+		var bodyLimit *http.MaxBytesError
+		if errors.Is(err, errPayloadTooLarge) || errors.As(err, &bodyLimit) {
+			status = http.StatusRequestEntityTooLarge
 		}
 		return submissionFailure(ctx, form, payload, status, err.Error())
 	}
 	origin := requestOrigin(ctx)
 	successURL, err := resolvedRedirect(form, redirectField(payload, "_success_url"), origin)
 	if err != nil {
-		return jsonError(ctx, fiber.StatusBadRequest, "invalid success redirect URL")
+		return jsonError(ctx, http.StatusBadRequest, "invalid success redirect URL")
 	}
 	errorURL, err := resolvedRedirect(form, redirectField(payload, "_error_url"), origin)
 	if err != nil {
-		return jsonError(ctx, fiber.StatusBadRequest, "invalid error redirect URL")
+		return jsonError(ctx, http.StatusBadRequest, "invalid error redirect URL")
 	}
 
 	if err := verifyCaptcha(ctx, cfg, form, payload); err != nil {
@@ -71,25 +79,25 @@ func PublicFormSubmission(ctx *cartridge.Context, cfg *config.Config) error {
 
 	files, err := uploadedFiles(ctx, form)
 	if err != nil {
-		return redirectOrJSON(ctx, errorURL, fiber.StatusBadRequest, err.Error())
+		return redirectOrJSON(ctx, errorURL, http.StatusBadRequest, err.Error())
 	}
 	submission, err := forms.CreateSubmissionWithLimits(
-		ctx.Logger, db, form, payload, ctx.Get(fiber.HeaderUserAgent),
+		ctx.Logger, db, form, payload, ctx.Get("User-Agent"),
 		cfg.DataDirectory, files, forms.SubmissionLimits{MaxUploadStorageBytes: cfg.MaxUploadStorageBytes},
 	)
 	if err != nil {
 		if errors.Is(err, forms.ErrEmptySubmission) {
-			return redirectOrJSON(ctx, errorURL, fiber.StatusBadRequest, err.Error())
+			return redirectOrJSON(ctx, errorURL, http.StatusBadRequest, err.Error())
 		}
 		if errors.Is(err, forms.ErrUploadStorageQuotaExceeded) {
-			return redirectOrJSON(ctx, errorURL, fiber.StatusInsufficientStorage, err.Error())
+			return redirectOrJSON(ctx, errorURL, http.StatusInsufficientStorage, err.Error())
 		}
-		return redirectOrJSON(ctx, errorURL, fiber.StatusInternalServerError, "submission failed")
+		return redirectOrJSON(ctx, errorURL, http.StatusInternalServerError, "submission failed")
 	}
 	if successURL != "" {
 		return ctx.Redirect(successURL)
 	}
-	return ctx.JSON(fiber.Map{
+	return ctx.JSON(cartridge.Map{
 		"ok": true, "submission_id": submission.ID,
 		"received_at": submission.CreatedAt.UTC().Format(time.RFC3339),
 	})
@@ -98,20 +106,20 @@ func PublicFormSubmission(ctx *cartridge.Context, cfg *config.Config) error {
 func publicForm(ctx *cartridge.Context, db *gorm.DB) (*forms.Form, error) {
 	slug := strings.TrimSpace(ctx.Params("slug"))
 	if slug == "" {
-		return nil, &publicFailure{fiber.StatusNotFound, "form not found"}
+		return nil, &publicFailure{http.StatusNotFound, "form not found"}
 	}
 	form, err := forms.GetBySlug(db, slug)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, &publicFailure{fiber.StatusNotFound, "form not found"}
+			return nil, &publicFailure{http.StatusNotFound, "form not found"}
 		}
-		return nil, &publicFailure{fiber.StatusInternalServerError, "form lookup failed"}
+		return nil, &publicFailure{http.StatusInternalServerError, "form lookup failed"}
 	}
 	if token := ctx.Query("token"); token == "" || token != form.Token {
-		return nil, &publicFailure{fiber.StatusUnauthorized, "invalid token"}
+		return nil, &publicFailure{http.StatusUnauthorized, "invalid token"}
 	}
 	if !form.IsOriginAllowed(getRequestOrigin(ctx)) {
-		return nil, &publicFailure{fiber.StatusForbidden, "origin not allowed"}
+		return nil, &publicFailure{http.StatusForbidden, "origin not allowed"}
 	}
 	return form, nil
 }
@@ -122,12 +130,14 @@ func extractSubmissionPayload(ctx *cartridge.Context, cfg *config.Config) (map[s
 	if maxPayloadBytes <= 0 {
 		maxPayloadBytes = 64 * 1024
 	}
-	if strings.Contains(ctx.Get(fiber.HeaderContentType), fiber.MIMEApplicationJSON) {
-		body := ctx.BodyRaw()
+	if strings.Contains(ctx.Get("Content-Type"), "application/json") {
+		body, err := io.ReadAll(io.LimitReader(ctx.Request().Body, int64(maxPayloadBytes)+1))
+		if err != nil {
+			return payload, err
+		}
 		if len(body) > maxPayloadBytes {
 			return payload, errPayloadTooLarge
 		}
-		var err error
 		payload, err = forms.DecodeSubmissionPayload(body)
 		if err != nil {
 			return payload, err
@@ -144,10 +154,10 @@ func extractSubmissionPayload(ctx *cartridge.Context, cfg *config.Config) (map[s
 	fieldCount := 0
 	payloadBytes := 0
 	hasFiles := false
-	if strings.Contains(ctx.Get(fiber.HeaderContentType), fiber.MIMEMultipartForm) {
-		multipart, err := ctx.MultipartForm()
+	if strings.Contains(ctx.Get("Content-Type"), "multipart/form-data") {
+		multipart, err := requestMultipart(ctx)
 		if err != nil {
-			return payload, errors.New("invalid multipart submission")
+			return payload, err
 		}
 		for name, values := range multipart.Value {
 			fieldCount += len(values)
@@ -174,14 +184,20 @@ func extractSubmissionPayload(ctx *cartridge.Context, cfg *config.Config) (map[s
 		}
 		hasFiles = len(multipart.File) > 0
 	} else {
-		for name, value := range ctx.Request().PostArgs().All() {
-			fieldCount++
-			payloadBytes += len(name) + len(value)
+		request := ctx.Request()
+		if err := request.ParseForm(); err != nil {
+			return payload, err
+		}
+		for name, values := range request.PostForm {
+			fieldCount += len(values)
+			for _, value := range values {
+				payloadBytes += len(name) + len(value)
+			}
 			if payloadBytes > maxPayloadBytes {
 				return payload, errPayloadTooLarge
 			}
 			if fieldCount <= cfg.MaxInputFields {
-				appendFormValue(payload, string(name), string(value))
+				setFormValues(payload, name, values)
 			}
 		}
 		if fieldCount > cfg.MaxInputFields {
@@ -202,22 +218,23 @@ func setFormValues(payload map[string]any, name string, values []string) {
 	payload[name] = append([]string(nil), values...)
 }
 
-func appendFormValue(payload map[string]any, name, value string) {
-	switch current := payload[name].(type) {
-	case nil:
-		payload[name] = value
-	case string:
-		payload[name] = []string{current, value}
-	case []string:
-		payload[name] = append(current, value)
+func requestMultipart(ctx *cartridge.Context) (*multipart.Form, error) {
+	request := ctx.Request()
+	if err := request.ParseMultipartForm(2 << 20); err != nil {
+		var bodyLimit *http.MaxBytesError
+		if errors.As(err, &bodyLimit) {
+			return nil, errPayloadTooLarge
+		}
+		return nil, errors.New("invalid multipart submission")
 	}
+	return request.MultipartForm, nil
 }
 
 func uploadedFiles(ctx *cartridge.Context, form *forms.Form) ([]*forms.UploadedFile, error) {
-	if !strings.Contains(ctx.Get(fiber.HeaderContentType), fiber.MIMEMultipartForm) {
+	if !strings.Contains(ctx.Get("Content-Type"), "multipart/form-data") {
 		return nil, nil
 	}
-	multipart, err := ctx.MultipartForm()
+	multipart, err := requestMultipart(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -230,7 +247,7 @@ func uploadedFiles(ctx *cartridge.Context, form *forms.Form) ([]*forms.UploadedF
 func submissionFailure(ctx *cartridge.Context, form *forms.Form, payload map[string]any, status int, message string) error {
 	redirect, err := resolvedRedirect(form, redirectField(payload, "_error_url"), requestOrigin(ctx))
 	if err != nil {
-		return jsonError(ctx, fiber.StatusBadRequest, "invalid error redirect URL")
+		return jsonError(ctx, http.StatusBadRequest, "invalid error redirect URL")
 	}
 	if redirect != "" {
 		return ctx.Redirect(redirect)
@@ -289,8 +306,8 @@ func verifyCaptcha(ctx *cartridge.Context, cfg *config.Config, form *forms.Form,
 		return errCaptchaFailed
 	}
 	result, err := integrations.VerifyTurnstileToken(
-		ctx.UserContext(), profile.SecretKey, token,
-		miniformserver.ClientIP(ctx.Ctx, cfg.ProxyMode()),
+		ctx.Context(), profile.SecretKey, token,
+		miniformserver.ClientIP(ctx, cfg.ProxyMode()),
 	)
 	if err != nil {
 		ctx.Logger.Warn("turnstile rejected submission", slog.Uint64("form_id", uint64(form.ID)), slog.Any("error", err))
@@ -308,9 +325,9 @@ func verifyCaptcha(ctx *cartridge.Context, cfg *config.Config, form *forms.Form,
 
 func captchaFailureResponse(err error) (int, string) {
 	if errors.Is(err, integrations.ErrTurnstileUnavailable) {
-		return fiber.StatusServiceUnavailable, "captcha service temporarily unavailable"
+		return http.StatusServiceUnavailable, "captcha service temporarily unavailable"
 	}
-	return fiber.StatusBadRequest, errCaptchaFailed.Error()
+	return http.StatusBadRequest, errCaptchaFailed.Error()
 }
 
 func turnstileResultFailure(form *forms.Form, result *integrations.TurnstileResult) string {
@@ -363,7 +380,7 @@ func firstString(value any) string {
 }
 
 func jsonError(ctx *cartridge.Context, status int, message string) error {
-	return ctx.Status(status).JSON(fiber.Map{"ok": false, "error": message})
+	return ctx.Status(status).JSON(cartridge.Map{"ok": false, "error": message})
 }
 
 func getRequestOrigin(ctx *cartridge.Context) string {
@@ -371,9 +388,9 @@ func getRequestOrigin(ctx *cartridge.Context) string {
 }
 
 func requestOrigin(ctx *cartridge.Context) string {
-	origin := strings.TrimSpace(ctx.Get(fiber.HeaderOrigin))
+	origin := strings.TrimSpace(ctx.Get("Origin"))
 	if origin == "" {
-		origin = strings.TrimSpace(ctx.Get(fiber.HeaderReferer))
+		origin = strings.TrimSpace(ctx.Get("Referer"))
 	}
 	parsed, err := url.Parse(origin)
 	if err != nil || parsed.Hostname() == "" {

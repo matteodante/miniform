@@ -3,10 +3,10 @@ package http
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 
-	"github.com/gofiber/fiber/v2"
 	"github.com/karloscodes/cartridge"
 	"gorm.io/gorm"
 
@@ -21,9 +21,9 @@ func MailerProfileList(ctx *cartridge.Context) error {
 	}
 	profiles, err := integrations.ListMailerProfiles(db)
 	if err != nil {
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
-	return renderPage(ctx, "Email routes", "admin/mailers/index", fiber.Map{"Profiles": profiles})
+	return renderPage(ctx, "Email routes", "admin/mailers/index", cartridge.Map{"Profiles": profiles})
 }
 
 func MailerProfileNew(ctx *cartridge.Context) error {
@@ -42,7 +42,7 @@ func MailerProfileCreate(ctx *cartridge.Context) error {
 		if errors.As(err, &validation) {
 			return renderMailerEditor(ctx, mailerProfileDraft(0, params), integrationMessage(err), mailerEditorSecrets{})
 		}
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	return ctx.Redirect("/admin/settings/mailers")
 }
@@ -58,13 +58,13 @@ func MailerProfileShow(ctx *cartridge.Context) error {
 	}
 	usage, err := forms.MailerProfileUsage(db, profile.ID)
 	if err != nil {
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	return renderMailerProfile(ctx, profile, usage, "")
 }
 
 func renderMailerProfile(ctx *cartridge.Context, profile *integrations.MailerProfile, usage int64, message string) error {
-	return renderPage(ctx, "Email route: "+profile.Name, "admin/mailers/show/content", fiber.Map{
+	return renderPage(ctx, "Email route: "+profile.Name, "admin/mailers/show/content", cartridge.Map{
 		"Profile": profile, "UsageCount": usage, "Error": message,
 	})
 }
@@ -94,10 +94,10 @@ func MailerProfileUpdate(ctx *cartridge.Context) error {
 	}
 	current, err := integrations.GetMailerProfileByID(db, id)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return fiber.ErrNotFound
+		return cartridge.NewError(http.StatusNotFound)
 	}
 	if err != nil {
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	params := mailerParams(ctx)
 	secrets := mailerEditorSecrets{
@@ -112,13 +112,13 @@ func MailerProfileUpdate(ctx *cartridge.Context) error {
 	profile, err := integrations.UpdateMailerProfile(ctx.Logger, db, id, params)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return fiber.ErrNotFound
+			return cartridge.NewError(http.StatusNotFound)
 		}
 		var validation *integrations.ValidationError
 		if errors.As(err, &validation) {
 			return renderMailerEditor(ctx, mailerProfileDraft(id, params), integrationMessage(err), secrets)
 		}
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	return ctx.Redirect(fmt.Sprintf("/admin/settings/mailers/%d", profile.ID))
 }
@@ -134,19 +134,19 @@ func MailerProfileDelete(ctx *cartridge.Context) error {
 	}
 	usage, err := forms.MailerProfileUsage(db, id)
 	if err != nil {
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	if usage != 0 {
 		return renderMailerDeleteConflict(ctx, db, id)
 	}
 	if err := integrations.DeleteMailerProfile(ctx.Logger, db, id); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return fiber.ErrNotFound
+			return cartridge.NewError(http.StatusNotFound)
 		}
 		if errors.Is(err, integrations.ErrProfileInUse) {
 			return renderMailerDeleteConflict(ctx, db, id)
 		}
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	return ctx.Redirect("/admin/settings/mailers")
 }
@@ -154,16 +154,16 @@ func MailerProfileDelete(ctx *cartridge.Context) error {
 func renderMailerDeleteConflict(ctx *cartridge.Context, db *gorm.DB, id uint) error {
 	profile, err := integrations.GetMailerProfileByID(db, id)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return fiber.ErrNotFound
+		return cartridge.NewError(http.StatusNotFound)
 	}
 	if err != nil {
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	usage, err := forms.MailerProfileUsage(db, id)
 	if err != nil {
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
-	ctx.Status(fiber.StatusBadRequest)
+	ctx.Status(http.StatusBadRequest)
 	return renderMailerProfile(ctx, profile, usage, "Cannot delete profile: it is being used by forms")
 }
 
@@ -194,10 +194,10 @@ func requestedMailer(ctx *cartridge.Context, db *gorm.DB) (*integrations.MailerP
 	}
 	profile, err := integrations.GetMailerProfileByID(db, id)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, fiber.ErrNotFound
+		return nil, cartridge.NewError(http.StatusNotFound)
 	}
 	if err != nil {
-		return nil, fiber.ErrInternalServerError
+		return nil, cartridge.NewError(http.StatusInternalServerError)
 	}
 	return profile, nil
 }
@@ -218,7 +218,7 @@ func renderMailerEditor(ctx *cartridge.Context, profile *integrations.MailerProf
 		safeProfile.SMTPPassword = ""
 		profile = &safeProfile
 	}
-	return renderPage(ctx, title, "admin/mailers/new/content", fiber.Map{
+	return renderPage(ctx, title, "admin/mailers/new/content", cartridge.Map{
 		"Profile": profile, "Error": message, "IsEdit": isEdit,
 		"HasStoredSMTPPassword": secrets.hasStoredSMTPPassword,
 		"ClearSMTPPassword":     secrets.clearSMTPPassword,

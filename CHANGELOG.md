@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- Upgrade Cartridge to 1.9.1 and serve requests with Go's HTTP server.
+- Keep the existing database, attachments, and production session cookie format.
+
 ## [0.3.5] - 2026-11-28
 
 No database migration is required.

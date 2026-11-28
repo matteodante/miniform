@@ -1,12 +1,11 @@
 package internal
 
 import (
+	"net/http"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
-	"github.com/gofiber/fiber/v2/middleware/cors"
-	"github.com/gofiber/fiber/v2/middleware/limiter"
 	"github.com/karloscodes/cartridge"
+	"github.com/karloscodes/cartridge/middleware"
 
 	"github.com/matteodante/miniform/internal/config"
 	handlers "github.com/matteodante/miniform/internal/http"
@@ -20,7 +19,7 @@ type endpoint struct {
 }
 
 func MountRoutes(server *cartridge.Server, cfg *config.Config) {
-	server.App().Use(miniformserver.RequireUncompressedBody)
+	server.Use(miniformserver.RequireUncompressedBody)
 	mountUtilityRoutes(server, cfg)
 	mountPublicSubmission(server, cfg)
 	mountLogin(server, cfg)
@@ -32,19 +31,19 @@ func mountUtilityRoutes(server *cartridge.Server, cfg *config.Config) {
 		db, err := ctx.DBManager.Connect()
 		if err != nil {
 			ctx.Logger.Warn("health check database unavailable", "error", err)
-			return ctx.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"status": "unavailable"})
+			return ctx.Status(http.StatusServiceUnavailable).JSON(cartridge.Map{"status": "unavailable"})
 		}
 		var ready int
-		if err := db.WithContext(ctx.UserContext()).Raw("SELECT 1").Scan(&ready).Error; err != nil || ready != 1 {
+		if err := db.WithContext(ctx.Context()).Raw("SELECT 1").Scan(&ready).Error; err != nil || ready != 1 {
 			ctx.Logger.Warn("health check database not ready", "error", err)
-			return ctx.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"status": "unavailable"})
+			return ctx.Status(http.StatusServiceUnavailable).JSON(cartridge.Map{"status": "unavailable"})
 		}
-		return ctx.JSON(fiber.Map{"status": "ok"})
+		return ctx.JSON(cartridge.Map{"status": "ok"})
 	}
 	server.Get("/_health", health)
 	server.Head("/_health", health)
 	favicon := func(ctx *cartridge.Context) error {
-		return ctx.Redirect("/assets/mark.svg", fiber.StatusPermanentRedirect)
+		return ctx.Redirect("/assets/mark.svg", http.StatusPermanentRedirect)
 	}
 	server.Get("/favicon.ico", favicon)
 	server.Head("/favicon.ico", favicon)
@@ -55,74 +54,64 @@ func mountUtilityRoutes(server *cartridge.Server, cfg *config.Config) {
 }
 
 func mountPublicSubmission(server *cartridge.Server, cfg *config.Config) {
-	limitReached := func(ctx *fiber.Ctx) error {
-		return ctx.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
+	limitReached := func(ctx *cartridge.Context) error {
+		return ctx.Status(http.StatusTooManyRequests).JSON(cartridge.Map{
 			"ok": false, "error": "rate limit exceeded",
 		})
 	}
-	skipLimit := func(ctx *fiber.Ctx) bool {
-		return cfg.IsDevelopment() || cfg.IsTest() || ctx.Method() == fiber.MethodOptions
+	skipLimit := func(ctx *cartridge.Context) bool {
+		return cfg.IsDevelopment() || cfg.IsTest() || ctx.Method() == http.MethodOptions
 	}
 	public := &cartridge.RouteConfig{
 		EnableSecFetchSite: cartridge.Bool(false),
 		EnableCORS:         true,
-		CORSConfig: &cors.Config{
+		CORSConfig: &cartridge.CORSConfig{
 			AllowOrigins: "*", AllowMethods: "POST,OPTIONS",
 			AllowHeaders: "Content-Type",
 		},
-		CustomMiddleware: []fiber.Handler{
-			limiter.New(limiter.Config{
-				Max: cfg.PublicGlobalRateLimit, Expiration: time.Minute, Storage: newRateLimitStorage(),
-				KeyGenerator: func(*fiber.Ctx) string { return "public-submissions" },
-				LimitReached: limitReached, Next: skipLimit,
-			}),
-			limiter.New(limiter.Config{
-				Max: 30, Expiration: time.Minute, Storage: newRateLimitStorage(),
-				KeyGenerator: func(ctx *fiber.Ctx) string { return miniformserver.ClientIP(ctx, cfg.ProxyMode()) },
-				LimitReached: limitReached, Next: skipLimit,
-			}),
+		CustomMiddleware: []cartridge.HandlerFunc{
+			middleware.RateLimiter(middleware.WithMax(cfg.PublicGlobalRateLimit), middleware.WithDuration(time.Minute),
+				middleware.WithKeyGenerator(func(*cartridge.Context) string { return "public-submissions" }),
+				middleware.WithLimitReached(limitReached), middleware.WithSkip(skipLimit)),
+			middleware.RateLimiter(middleware.WithMax(30), middleware.WithDuration(time.Minute),
+				middleware.WithKeyGenerator(func(ctx *cartridge.Context) string { return miniformserver.ClientIP(ctx, cfg.ProxyMode()) }),
+				middleware.WithLimitReached(limitReached), middleware.WithSkip(skipLimit)),
 		},
 	}
 	server.Post("/forms/:slug/submit", func(ctx *cartridge.Context) error {
 		return handlers.PublicFormSubmission(ctx, cfg)
 	}, public)
 	server.Options("/forms/:slug/submit", func(ctx *cartridge.Context) error {
-		return ctx.SendStatus(fiber.StatusNoContent)
+		return ctx.SendStatus(http.StatusNoContent)
 	}, public)
 }
 
 func mountLogin(server *cartridge.Server, cfg *config.Config) {
 	server.Get("/admin/login", handlers.AdminLoginPage)
-	loginLimitReached := func(ctx *fiber.Ctx) error {
-		return ctx.Status(fiber.StatusTooManyRequests).Render("layouts/base", miniformserver.TemplateSecurity(ctx, fiber.Map{
+	loginLimitReached := func(ctx *cartridge.Context) error {
+		return ctx.Status(http.StatusTooManyRequests).Render("layouts/base", miniformserver.TemplateSecurity(ctx, cartridge.Map{
 			"Title": "Sign in", "Error": "Too many login attempts. Please try again in a minute.",
 			"HideHeaderActions": true, "ContentView": "admin/login/content",
 		}), "")
 	}
-	skipLimit := func(*fiber.Ctx) bool { return cfg.IsDevelopment() || cfg.IsTest() }
-	globalLoginLimiter := limiter.New(limiter.Config{
-		Max: 30, Expiration: time.Minute, Storage: newRateLimitStorage(),
-		KeyGenerator: func(*fiber.Ctx) string { return "admin-login" },
-		LimitReached: loginLimitReached, Next: skipLimit,
-	})
-	loginLimiter := limiter.New(limiter.Config{
-		Max: 5, Expiration: time.Minute,
-		Storage:      newRateLimitStorage(),
-		KeyGenerator: func(ctx *fiber.Ctx) string { return miniformserver.ClientIP(ctx, cfg.ProxyMode()) },
-		LimitReached: loginLimitReached,
-		Next:         skipLimit,
-	})
+	skipLimit := func(*cartridge.Context) bool { return cfg.IsDevelopment() || cfg.IsTest() }
+	globalLoginLimiter := middleware.RateLimiter(middleware.WithMax(30), middleware.WithDuration(time.Minute),
+		middleware.WithKeyGenerator(func(*cartridge.Context) string { return "admin-login" }),
+		middleware.WithLimitReached(loginLimitReached), middleware.WithSkip(skipLimit))
+	loginLimiter := middleware.RateLimiter(middleware.WithMax(5), middleware.WithDuration(time.Minute),
+		middleware.WithKeyGenerator(func(ctx *cartridge.Context) string { return miniformserver.ClientIP(ctx, cfg.ProxyMode()) }),
+		middleware.WithLimitReached(loginLimitReached), middleware.WithSkip(skipLimit))
 	server.Post("/admin/login", func(ctx *cartridge.Context) error { return handlers.AdminLoginSubmit(ctx, cfg) }, &cartridge.RouteConfig{
 		EnableSecFetchSite: cartridge.Bool(false),
-		CustomMiddleware:   []fiber.Handler{globalLoginLimiter, loginLimiter},
+		CustomMiddleware:   []cartridge.HandlerFunc{globalLoginLimiter, loginLimiter},
 	})
 }
 
 func mountAdmin(server *cartridge.Server, cfg *config.Config) {
 	requireSession := handlers.RequireSession(server.Session(), server.GetDBManager(), cfg)
 	requirePasswordChanged := handlers.RequirePasswordChanged(server.Session(), server.GetDBManager())
-	authenticated := &cartridge.RouteConfig{CustomMiddleware: []fiber.Handler{requireSession, requirePasswordChanged}}
-	passwordSetup := &cartridge.RouteConfig{CustomMiddleware: []fiber.Handler{requireSession}}
+	authenticated := &cartridge.RouteConfig{CustomMiddleware: []cartridge.HandlerFunc{requireSession, requirePasswordChanged}}
+	passwordSetup := &cartridge.RouteConfig{CustomMiddleware: []cartridge.HandlerFunc{requireSession}}
 
 	server.Post("/admin/logout", func(ctx *cartridge.Context) error { return handlers.AdminLogout(ctx, cfg) }, passwordSetup)
 	server.Get("/admin/settings", handlers.AdminSettingsPage, passwordSetup)

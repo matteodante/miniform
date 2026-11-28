@@ -48,7 +48,7 @@ func TestRequestBodyLimits(t *testing.T) {
 				request.Header.Set("Content-Type", contentType)
 				request.Header.Set("Content-Encoding", "gzip")
 				request.Header.Set("Origin", "https://example.com")
-				response, err := server.App.Test(request, -1)
+				response, err := server.Server.Test(request, -1)
 				require.NoError(t, err)
 				defer response.Body.Close()
 				assert.Equal(t, http.StatusUnsupportedMediaType, response.StatusCode)
@@ -71,7 +71,7 @@ func TestRequestBodyLimits(t *testing.T) {
 					if encoding != "" {
 						request.Header.Set("Content-Encoding", encoding)
 					}
-					response, err := server.App.Test(request, -1)
+					response, err := server.Server.Test(request, -1)
 					require.NoError(t, err)
 					defer response.Body.Close()
 					assert.Equal(t, http.StatusOK, response.StatusCode)
@@ -105,7 +105,7 @@ func TestRequestBodyLimits(t *testing.T) {
 					"/forms/"+form.Slug+"/submit?token="+form.Token, bytes.NewReader(body))
 				request.Header.Set("Content-Type", contentType)
 				request.Header.Set("Origin", "https://example.com")
-				response, err := server.App.Test(request, -1)
+				response, err := server.Server.Test(request, -1)
 				require.NoError(t, err)
 				defer response.Body.Close()
 				responseBody, err := io.ReadAll(response.Body)

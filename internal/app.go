@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"html/template"
@@ -15,9 +17,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
 	htmlengine "github.com/gofiber/template/html/v2"
 	"github.com/karloscodes/cartridge"
+	"golang.org/x/net/netutil"
 
 	"github.com/matteodante/miniform/internal/accounts"
 	"github.com/matteodante/miniform/internal/config"
@@ -29,10 +31,11 @@ import (
 )
 
 type App struct {
-	Config    *config.Config
-	Logger    *slog.Logger
-	DBManager *database.Manager
-	Server    *cartridge.Server
+	Config     *config.Config
+	Logger     *slog.Logger
+	DBManager  *database.Manager
+	Server     *cartridge.Server
+	httpServer *http.Server
 
 	runJobs        func(context.Context)
 	cancelRequests context.CancelFunc
@@ -85,37 +88,43 @@ func NewApp() (_ *App, resultErr error) {
 	serverConfig.DBManager = manager
 	serverConfig.ViewsEngine = newViewsEngine(cfg)
 	serverConfig.ErrorHandler = server.ErrorHandler(logger, cfg)
-	serverConfig.EnableStaticAssets = false
+	serverConfig.BodyLimit = forms.MaxRequestBodySize
+	if cfg.IsDevelopment() {
+		serverConfig.StaticDirectory = cfg.GetPublicDirectory()
+	} else {
+		serverConfig.StaticFS = web.Static
+	}
 	httpServer, err := cartridge.NewServer(serverConfig)
 	if err != nil {
 		return nil, fmt.Errorf("create HTTP server: %w", err)
 	}
-	httpServer.App().Server().MaxRequestBodySize = forms.MaxRequestBodySize
-	httpServer.App().Server().Concurrency = cfg.RequestConcurrency
 	requestRoot, cancelRequests := context.WithCancel(context.Background())
 	defer func() {
 		if resultErr != nil {
 			cancelRequests()
 		}
 	}()
-	httpServer.App().Use(func(ctx *fiber.Ctx) error {
-		requestCtx, cancelRequest := context.WithCancel(requestRoot)
-		ctx.SetUserContext(requestCtx)
-		defer cancelRequest()
-		return ctx.Next()
-	})
-	httpServer.App().Use(server.SecurityHeaders(cfg))
+	httpServer.Use(server.SecurityHeaders(cfg))
 
-	session := cartridge.NewSessionManager(cartridge.SessionConfig{
+	sessionSecret := cfg.GetSessionSecret()
+	if len(sessionSecret) < 32 {
+		// Production rejects short configured secrets, and test/development
+		// can start with a short locally configured secret.
+		digest := sha256.Sum256([]byte(sessionSecret))
+		sessionSecret = base64.RawStdEncoding.EncodeToString(digest[:])
+	}
+	session, err := cartridge.NewSessionManager(cartridge.SessionConfig{
 		CookieName: cfg.SessionCookieName(),
-		Secret:     cfg.GetSessionSecret(),
+		Secret:     sessionSecret,
 		TTL:        time.Duration(cfg.GetSessionTimeout()) * time.Second,
-		Secure:     cfg.IsProduction(),
+		Insecure:   !cfg.IsProduction(),
 		LoginPath:  "/admin/login",
 	})
+	if err != nil {
+		return nil, fmt.Errorf("create HTTP session manager: %w", err)
+	}
 	httpServer.SetSession(session)
 	MountRoutes(httpServer, cfg)
-	mountAssets(httpServer, cfg)
 
 	runner := jobs.NewRunner(
 		logger,
@@ -128,6 +137,12 @@ func NewApp() (_ *App, resultErr error) {
 	slog.SetDefault(logger)
 	return &App{
 		Config: cfg, Logger: logger, DBManager: manager, Server: httpServer,
+		httpServer: &http.Server{
+			Handler: httpServer, ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout: serverConfig.ReadTimeout, WriteTimeout: serverConfig.WriteTimeout,
+			IdleTimeout: time.Minute,
+			BaseContext: func(net.Listener) context.Context { return requestRoot },
+		},
 		runJobs: runner.Run, cancelRequests: cancelRequests, logCloser: logCloser,
 		previousLogger: previousLogger, listener: listener,
 	}, nil
@@ -151,7 +166,9 @@ func (app *App) run(ctx context.Context, timeout time.Duration) (resultErr error
 	}()
 
 	serverDone := make(chan error, 1)
-	go func() { serverDone <- app.Server.App().Listener(listener) }()
+	go func() {
+		serverDone <- app.httpServer.Serve(netutil.LimitListener(listener, app.Config.RequestConcurrency))
+	}()
 
 	jobsCtx, cancelJobs := context.WithCancel(ctx)
 	var jobsDone chan struct{}
@@ -180,8 +197,9 @@ func (app *App) run(ctx context.Context, timeout time.Duration) (resultErr error
 	}
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), timeout)
 	defer cancelShutdown()
-	if err := app.Server.App().ShutdownWithContext(shutdownCtx); err != nil {
+	if err := app.httpServer.Shutdown(shutdownCtx); err != nil {
 		resultErr = errors.Join(resultErr, fmt.Errorf("shut down HTTP server: %w", err))
+		resultErr = errors.Join(resultErr, app.httpServer.Close())
 	}
 	if jobsDone != nil {
 		select {

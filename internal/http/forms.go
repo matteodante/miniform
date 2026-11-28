@@ -4,10 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"strings"
 
-	"github.com/gofiber/fiber/v2"
 	"github.com/karloscodes/cartridge"
 	"gorm.io/gorm"
 
@@ -24,9 +24,9 @@ func AdminFormsIndex(ctx *cartridge.Context) error {
 	}
 	list, err := forms.List(db)
 	if err != nil {
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
-	return renderPage(ctx, "Endpoints", "admin/forms/index/content", fiber.Map{
+	return renderPage(ctx, "Endpoints", "admin/forms/index/content", cartridge.Map{
 		"Forms": list,
 	})
 }
@@ -34,7 +34,7 @@ func AdminFormsIndex(ctx *cartridge.Context) error {
 func AdminFormsNew(ctx *cartridge.Context) error {
 	templateID := strings.TrimSpace(ctx.Query("template"))
 	if templateID == "" {
-		return renderPage(ctx, "Choose a starting point", "admin/forms/templates/content", fiber.Map{
+		return renderPage(ctx, "Choose a starting point", "admin/forms/templates/content", cartridge.Map{
 			"Templates": forms.GetFormTemplates(),
 		})
 	}
@@ -63,7 +63,7 @@ func AdminFormsCreate(ctx *cartridge.Context) error {
 			return renderFormEditor(ctx, db, createFormDraft(params), template, validation.Message, formEditorSecrets{})
 		}
 		ctx.Logger.Error("create form", slog.Any("error", err))
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 
 	return ctx.Redirect(fmt.Sprintf("/admin/forms/%d", created.ID))
@@ -81,15 +81,15 @@ func AdminFormShow(ctx *cartridge.Context) error {
 
 	submissions, err := forms.GetSubmissions(db, form.ID, 25)
 	if err != nil {
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	webhooks, err := forms.GetWebhookEvents(db, form.ID, 20)
 	if err != nil {
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	emails, err := forms.GetEmailEvents(db, form.ID, 20)
 	if err != nil {
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 
 	embed := formembed.Build(form, formembed.Options{BaseURL: ctx.BaseURL(), ShowToken: true})
@@ -103,7 +103,7 @@ func AdminFormShow(ctx *cartridge.Context) error {
 		}
 		form.EmailDeliveries[i] = *displayEmailDelivery(&form.EmailDeliveries[i])
 	}
-	return renderPage(ctx, form.Name, "admin/forms/show/content", fiber.Map{
+	return renderPage(ctx, form.Name, "admin/forms/show/content", cartridge.Map{
 		"Form": form, "Submissions": submissions,
 		"Endpoint": fmt.Sprintf("/forms/%s/submit", form.Slug), "Token": form.Token,
 		"WebhookEvents": webhooks, "EmailEvents": emails,
@@ -139,10 +139,10 @@ func AdminFormsUpdate(ctx *cartridge.Context) error {
 	}
 	form, err := forms.GetByID(db, id)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return fiber.ErrNotFound
+		return cartridge.NewError(http.StatusNotFound)
 	}
 	if err != nil {
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	params := updateFormParams(ctx, id)
 	secrets := formEditorSecrets{
@@ -168,14 +168,14 @@ func AdminFormsUpdate(ctx *cartridge.Context) error {
 		return ctx.Redirect(fmt.Sprintf("/admin/forms/%d", updated.ID))
 	}
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return fiber.ErrNotFound
+		return cartridge.NewError(http.StatusNotFound)
 	}
 	var validation *forms.ValidationError
 	if errors.As(err, &validation) {
 		return renderFormEditor(ctx, db, updateFormDraft(form, params), nil, validation.Message, secrets)
 	}
 	ctx.Logger.Error("update form", slog.Uint64("form_id", uint64(id)), slog.Any("error", err))
-	return fiber.ErrInternalServerError
+	return cartridge.NewError(http.StatusInternalServerError)
 }
 
 func createFormParams(ctx *cartridge.Context) forms.CreateParams {
@@ -222,11 +222,11 @@ type formEditorSecrets struct {
 func renderFormEditor(ctx *cartridge.Context, db *gorm.DB, form *forms.Form, template *forms.FormTemplate, message string, secrets formEditorSecrets) error {
 	mailers, err := integrations.ListMailerProfiles(db)
 	if err != nil {
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	captchas, err := integrations.ListCaptchaProfiles(db)
 	if err != nil {
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	if form != nil {
 		safeForm := *form
@@ -239,7 +239,7 @@ func renderFormEditor(ctx *cartridge.Context, db *gorm.DB, form *forms.Form, tem
 		form = &safeForm
 	}
 	isEdit := form != nil && form.ID != 0
-	data := fiber.Map{
+	data := cartridge.Map{
 		"Error": message, "Form": form, "IsEdit": isEdit,
 		"MailerProfiles": mailers, "CaptchaProfiles": captchas,
 		"DefaultSlug": "new-form", "ContentView": "admin/forms/new/content",
@@ -305,7 +305,7 @@ func renderFormEditor(ctx *cartridge.Context, db *gorm.DB, form *forms.Form, tem
 			data["PreviewHTML"] = blank.RenderHTML(action)
 		}
 	}
-	return ctx.Render("layouts/base", miniformserver.TemplateSecurity(ctx.Ctx, data), "")
+	return ctx.Render("layouts/base", miniformserver.TemplateSecurity(ctx, data), "")
 }
 
 func createFormDraft(params forms.CreateParams) *forms.Form {
@@ -386,10 +386,10 @@ func requestedForm(ctx *cartridge.Context, db *gorm.DB) (*forms.Form, error) {
 	}
 	form, err := forms.GetByID(db, id)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, fiber.ErrNotFound
+		return nil, cartridge.NewError(http.StatusNotFound)
 	}
 	if err != nil {
-		return nil, fiber.ErrInternalServerError
+		return nil, cartridge.NewError(http.StatusInternalServerError)
 	}
 	return form, nil
 }
@@ -397,7 +397,7 @@ func requestedForm(ctx *cartridge.Context, db *gorm.DB) (*forms.Form, error) {
 func requestedID(ctx *cartridge.Context) (uint, error) {
 	id, err := strconv.ParseUint(ctx.Params("id"), 10, 32)
 	if err != nil || id == 0 {
-		return 0, fiber.ErrNotFound
+		return 0, cartridge.NewError(http.StatusNotFound)
 	}
 	return uint(id), nil
 }
@@ -416,13 +416,13 @@ func checkbox(ctx *cartridge.Context, name string) bool {
 	return value == "on" || value == "true" || value == "1"
 }
 
-func renderPage(ctx *cartridge.Context, title, content string, values fiber.Map) error {
+func renderPage(ctx *cartridge.Context, title, content string, values cartridge.Map) error {
 	if values == nil {
-		values = fiber.Map{}
+		values = cartridge.Map{}
 	}
 	values["Title"] = title
 	values["ContentView"] = content
-	return ctx.Render("layouts/base", miniformserver.TemplateSecurity(ctx.Ctx, values), "")
+	return ctx.Render("layouts/base", miniformserver.TemplateSecurity(ctx, values), "")
 }
 
 func exampleAction(slug string) string {

@@ -3,8 +3,8 @@ package http
 import (
 	"errors"
 	"log/slog"
+	"net/http"
 
-	"github.com/gofiber/fiber/v2"
 	"github.com/karloscodes/cartridge"
 	"gorm.io/gorm"
 
@@ -47,11 +47,11 @@ func AdminSettingsUpdatePassword(ctx *cartridge.Context) error {
 			return renderSettings(ctx, db, "New password must be different from the current password", "")
 		default:
 			ctx.Logger.Error("change admin password", slog.Any("error", err))
-			return fiber.ErrInternalServerError
+			return cartridge.NewError(http.StatusInternalServerError)
 		}
 	}
 	if ctx.Session != nil {
-		ctx.Session.ClearSession(ctx.Ctx)
+		ctx.Session.ClearSession(ctx)
 	}
 	return ctx.Redirect("/admin/login")
 }
@@ -80,26 +80,26 @@ func AdminSettingsUpdateEmail(ctx *cartridge.Context) error {
 			return renderSettings(ctx, db, "That email is already in use", "")
 		default:
 			ctx.Logger.Error("change admin email", slog.Any("error", err))
-			return fiber.ErrInternalServerError
+			return cartridge.NewError(http.StatusInternalServerError)
 		}
 	}
 	if ctx.Session != nil {
-		ctx.Session.ClearSession(ctx.Ctx)
+		ctx.Session.ClearSession(ctx)
 	}
 	return ctx.Redirect("/admin/login")
 }
 
 func currentUser(ctx *cartridge.Context, db *gorm.DB) (*accounts.User, error) {
 	if ctx.Session == nil {
-		return nil, fiber.ErrUnauthorized
+		return nil, cartridge.NewError(http.StatusUnauthorized)
 	}
-	userID, ok := ctx.Session.GetUserID(ctx.Ctx)
+	userID, ok := ctx.Session.GetUserID(ctx)
 	if !ok {
-		return nil, fiber.ErrUnauthorized
+		return nil, cartridge.NewError(http.StatusUnauthorized)
 	}
 	user, err := accounts.FindByID(db, userID)
 	if err != nil {
-		return nil, fiber.ErrInternalServerError
+		return nil, cartridge.NewError(http.StatusInternalServerError)
 	}
 	return user, nil
 }
@@ -109,7 +109,7 @@ func renderSettings(ctx *cartridge.Context, db *gorm.DB, failure, success string
 	if err != nil {
 		return err
 	}
-	return renderPage(ctx, "Workspace", "admin/settings/content", fiber.Map{
+	return renderPage(ctx, "Workspace", "admin/settings/content", cartridge.Map{
 		"User": user, "PasswordChangeRequired": user.PasswordChangeRequired,
 		"Error": failure, "Success": success,
 	})

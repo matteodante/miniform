@@ -3,9 +3,9 @@ package http
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
-	"github.com/gofiber/fiber/v2"
 	"github.com/karloscodes/cartridge"
 	"gorm.io/gorm"
 
@@ -20,9 +20,9 @@ func CaptchaProfileList(ctx *cartridge.Context) error {
 	}
 	profiles, err := integrations.ListCaptchaProfiles(db)
 	if err != nil {
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
-	return renderPage(ctx, "Safeguards", "admin/captcha/index/content", fiber.Map{"Profiles": profiles})
+	return renderPage(ctx, "Safeguards", "admin/captcha/index/content", cartridge.Map{"Profiles": profiles})
 }
 
 func CaptchaProfileNew(ctx *cartridge.Context) error {
@@ -41,7 +41,7 @@ func CaptchaProfileCreate(ctx *cartridge.Context) error {
 		if errors.As(err, &validation) {
 			return renderCaptchaEditor(ctx, captchaProfileDraft(0, params), integrationMessage(err))
 		}
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	return ctx.Redirect("/admin/settings/captcha")
 }
@@ -57,13 +57,13 @@ func CaptchaProfileShow(ctx *cartridge.Context) error {
 	}
 	usage, err := forms.CaptchaProfileUsage(db, profile.ID)
 	if err != nil {
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	return renderCaptchaProfile(ctx, profile, usage, "")
 }
 
 func renderCaptchaProfile(ctx *cartridge.Context, profile *integrations.CaptchaProfile, usage int64, message string) error {
-	return renderPage(ctx, "Safeguard: "+profile.Name, "admin/captcha/show/content", fiber.Map{
+	return renderPage(ctx, "Safeguard: "+profile.Name, "admin/captcha/show/content", cartridge.Map{
 		"Profile": profile, "UsageCount": usage, "Error": message,
 	})
 }
@@ -91,10 +91,10 @@ func CaptchaProfileUpdate(ctx *cartridge.Context) error {
 	}
 	current, err := integrations.GetCaptchaProfileByID(db, id)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return fiber.ErrNotFound
+		return cartridge.NewError(http.StatusNotFound)
 	}
 	if err != nil {
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	params := captchaParams(ctx)
 	if strings.TrimSpace(params.SecretKey) == "" {
@@ -103,13 +103,13 @@ func CaptchaProfileUpdate(ctx *cartridge.Context) error {
 	profile, err := integrations.UpdateCaptchaProfile(ctx.Logger, db, id, params)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return fiber.ErrNotFound
+			return cartridge.NewError(http.StatusNotFound)
 		}
 		var validation *integrations.ValidationError
 		if errors.As(err, &validation) {
 			return renderCaptchaEditor(ctx, captchaProfileDraft(id, params), integrationMessage(err))
 		}
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	return ctx.Redirect(fmt.Sprintf("/admin/settings/captcha/%d", profile.ID))
 }
@@ -125,19 +125,19 @@ func CaptchaProfileDelete(ctx *cartridge.Context) error {
 	}
 	usage, err := forms.CaptchaProfileUsage(db, id)
 	if err != nil {
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	if usage != 0 {
 		return renderCaptchaDeleteConflict(ctx, db, id)
 	}
 	if err := integrations.DeleteCaptchaProfile(ctx.Logger, db, id); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return fiber.ErrNotFound
+			return cartridge.NewError(http.StatusNotFound)
 		}
 		if errors.Is(err, integrations.ErrProfileInUse) {
 			return renderCaptchaDeleteConflict(ctx, db, id)
 		}
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	return ctx.Redirect("/admin/settings/captcha")
 }
@@ -145,16 +145,16 @@ func CaptchaProfileDelete(ctx *cartridge.Context) error {
 func renderCaptchaDeleteConflict(ctx *cartridge.Context, db *gorm.DB, id uint) error {
 	profile, err := integrations.GetCaptchaProfileByID(db, id)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return fiber.ErrNotFound
+		return cartridge.NewError(http.StatusNotFound)
 	}
 	if err != nil {
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
 	usage, err := forms.CaptchaProfileUsage(db, id)
 	if err != nil {
-		return fiber.ErrInternalServerError
+		return cartridge.NewError(http.StatusInternalServerError)
 	}
-	ctx.Status(fiber.StatusBadRequest)
+	ctx.Status(http.StatusBadRequest)
 	return renderCaptchaProfile(ctx, profile, usage, "Cannot delete profile: it is being used by forms")
 }
 
@@ -171,10 +171,10 @@ func requestedCaptcha(ctx *cartridge.Context, db *gorm.DB) (*integrations.Captch
 	}
 	profile, err := integrations.GetCaptchaProfileByID(db, id)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, fiber.ErrNotFound
+		return nil, cartridge.NewError(http.StatusNotFound)
 	}
 	if err != nil {
-		return nil, fiber.ErrInternalServerError
+		return nil, cartridge.NewError(http.StatusInternalServerError)
 	}
 	return profile, nil
 }
@@ -185,7 +185,7 @@ func renderCaptchaEditor(ctx *cartridge.Context, profile *integrations.CaptchaPr
 	if isEdit {
 		title = "Edit safeguard"
 	}
-	return renderPage(ctx, title, "admin/captcha/new/content", fiber.Map{
+	return renderPage(ctx, title, "admin/captcha/new/content", cartridge.Map{
 		"Profile": profile, "Error": message, "IsEdit": isEdit,
 	})
 }

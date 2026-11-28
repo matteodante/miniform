@@ -19,5 +19,5 @@ func requestDB(ctx *cartridge.Context) (*gorm.DB, error) {
 	if db == nil {
 		return nil, errors.New("connect request database: connection is unavailable")
 	}
-	return db.WithContext(ctx.UserContext()), nil
+	return db.WithContext(ctx.Context()), nil
 }

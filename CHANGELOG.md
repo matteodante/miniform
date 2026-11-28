@@ -13,6 +13,7 @@ No database migration is required.
 ### Security
 
 - Build and test Miniform with Go 1.27.4, which fixes [GO-2026-6859](https://pkg.go.dev/vuln/GO-2026-6859)
+- Update Go networking and cryptography dependencies, including the fix for [GO-2026-6860](https://pkg.go.dev/vuln/GO-2026-6860)
 
 ### Changed
 

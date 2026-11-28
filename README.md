@@ -12,7 +12,7 @@ Miniform accepts submissions and file uploads from any HTML form, stores them in
 
 [The story behind Miniform: a form inbox that never loses a message](https://matteodante.it/en/blog/miniform-self-hosted-form-inbox) explains why it saves the message before sending any notification.
 
-The current stable release is [`v0.3.3`](https://github.com/matteodante/miniform/releases/tag/v0.3.3). Pin an exact release or image digest in production; `main` remains the development branch.
+Find the [latest stable release](https://github.com/matteodante/miniform/releases/latest). Pin an exact release or image digest in production; `main` remains the development branch.
 
 ## Interface
 
@@ -35,7 +35,7 @@ The current stable release is [`v0.3.3`](https://github.com/matteodante/miniform
 
 ## Quick start from source
 
-Requirements: Go 1.27.3, a C compiler, Node.js 24 or newer, and `make`.
+Requirements: Go 1.27.4, a C compiler, Node.js 24 or newer, and `make`.
 
 ```bash
 git clone https://github.com/matteodante/miniform.git
@@ -71,13 +71,13 @@ The included [`compose.yaml`](compose.yaml) pins the current stable image, persi
 For a direct disposable development container instead:
 
 ```bash
-docker pull ghcr.io/matteodante/miniform:v0.3.3
+docker pull ghcr.io/matteodante/miniform:v0.3.5
 docker volume create miniform-data
 docker run --rm --name miniform \
   --publish 8080:8080 \
   --env MINIFORM_ENV=development \
   --volume miniform-data:/app/storage \
-  ghcr.io/matteodante/miniform:v0.3.3
+  ghcr.io/matteodante/miniform:v0.3.5
 ```
 
 To build the same OCI-compatible image locally, run `docker build --tag miniform:local .`.

@@ -147,6 +147,10 @@ Each accepted non-spam submission creates one durable event for every enabled no
 
 An SMTP delivery is successful once the server accepts the completed `DATA` command. A missing `QUIT` reply after that confirmation does not schedule another attempt because the server already owns the message and a retry would duplicate it.
 
+Miniform generates a unique `Message-ID` for each outgoing message using the sender's domain. A delivered event records SMTP acceptance; verify inbox placement, spam classification, and any subsequent forwarding at the receiving mailbox.
+
+`Message-ID` identifies a message; it does not authenticate the sender. SMTP authentication, DNS records, and the receiving server's checks are separate. See [Email accepted but classified as spam](troubleshooting.md#email-accepted-but-classified-as-spam) for authentication checks and a complete delivery test.
+
 Use a local capture server or an SMTP sandbox when testing delivery. Merely saving or previewing a notification does not send a message; an accepted, non-spam submission is what enqueues delivery for every enabled notification.
 
 ## Automated delivery tests

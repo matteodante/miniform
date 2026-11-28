@@ -6,10 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-29
+
+Existing SQLite data, attachments, and production sessions carry over without a migration.
+
 ### Changed
 
 - Upgrade Cartridge to 1.9.1 and serve requests with Go's HTTP server.
-- Keep the existing database, attachments, and production session cookie format.
 
 ## [0.3.5] - 2026-11-28
 
@@ -218,7 +221,8 @@ No database migration is required. Previously rounded JSON numbers cannot be rec
 - Required an operator-installed, running Docker Engine instead of executing a mutable remote installer as root
 - Added signed local release tags, release-source ancestry checks, checksums, SBOMs, provenance, and architecture-specific binary execution tests
 
-[Unreleased]: https://github.com/matteodante/miniform/compare/v0.3.5...HEAD
+[Unreleased]: https://github.com/matteodante/miniform/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/matteodante/miniform/compare/v0.3.5...v0.4.0
 [0.3.5]: https://github.com/matteodante/miniform/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/matteodante/miniform/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/matteodante/miniform/compare/v0.3.2...v0.3.3
